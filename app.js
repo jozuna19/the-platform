@@ -1387,7 +1387,8 @@ var RACES=[
   {d:"2026-10-18",name:"Miche 5K",where:"Piedmont Park",dist:"5K"},
   {d:"2026-10-25",name:"PNC Atlanta 10 Miler",where:"Atlantic Station · Buckhead loop",dist:"10 mi"},
   {d:"2026-10-31",name:"Día de Muertos 5K",where:"Plaza Fiesta · Chamblee",dist:"5K"},
-  {d:"2026-11-26",name:"Thanksgiving Half Marathon",where:"Center Parc Stadium",dist:"13.1 mi",goal:true}
+  {d:"2026-11-26",name:"Thanksgiving Half Marathon",where:"Center Parc Stadium",dist:"13.1 mi",goal:true},
+  {d:"2027-03-07",name:"Atlanta Marathon Weekend",where:"The Home Depot Backyard",dist:"26.2 or 13.1 mi (TBD)"}
 ];
 var PLAN_START="2026-09-21", PLAN_WEEKS=10;
 // [date, type, planned mi, note] · Mon easy · Thu quality · Sat long · (Sun legs + Wed soccer stay as they are)
@@ -2107,7 +2108,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=45; // bump this + version.json + ?v= on every release
+var APPVER=46; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
