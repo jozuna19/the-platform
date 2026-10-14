@@ -1406,11 +1406,14 @@ var RUN_PLAN=[
 ].map(function(r){return {d:r[0],type:r[1],mi:r[2],note:r[3]||""};});
 var PLAN_BY={}, PLAN_PHASE={};
 // base plan = the generated plan (Run Coach v2) when he has onboarded, else the original hand-built 10 weeks
-function basePlan(){ return (db.genPlan&&db.genPlan.length)?db.genPlan:RUN_PLAN; }
+// history: the original plan's runs before the generated plan starts stay on the plan, so September still shows (and checks off)
+var HISTORY_START="2026-09-07";
+function basePlan(){ if(!(db.genPlan&&db.genPlan.length)) return RUN_PLAN; var g0=db.genPlan[0].d;
+  return RUN_PLAN.filter(function(p){return p.d<iso(weekStartMon(new Date(g0+"T12:00:00")));}).map(function(p){return Object.assign({phase:"Base"},p);}).concat(db.genPlan); }
 function indexRunPlan(){ PLAN_BY={}; PLAN_PHASE={}; var b=basePlan(); b.forEach(function(p){PLAN_BY[p.d]=p;});
-  if(db.genPlan&&db.genPlan.length){ PLAN_START=iso(weekStartMon(new Date(db.genPlan[0].d+"T12:00:00"))); var last=db.genPlan[db.genPlan.length-1].d;
+  if(db.genPlan&&db.genPlan.length){ PLAN_START=HISTORY_START; var last=db.genPlan[db.genPlan.length-1].d;
     PLAN_WEEKS=Math.floor((new Date(last+"T12:00:00")-new Date(PLAN_START+"T12:00:00"))/(7*86400000))+1;
-    db.genPlan.forEach(function(p){ PLAN_PHASE[planWeekIndex(new Date(p.d+"T12:00:00"))]=p.phase; }); }
+    for(var hw=1;hw<=2;hw++)PLAN_PHASE[hw]="Before the plan"; b.forEach(function(p){ if(p.phase)PLAN_PHASE[planWeekIndex(new Date(p.d+"T12:00:00"))]=p.phase; }); }
   else { PLAN_START="2026-09-21"; PLAN_WEEKS=10; } }
 indexRunPlan();
 // The base plan + John's / Rocky's edits (db.runPlan, synced). Edits win; {removed:true} hides a base run.
@@ -2108,7 +2111,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=46; // bump this + version.json + ?v= on every release
+var APPVER=47; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
