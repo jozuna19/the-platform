@@ -109,7 +109,7 @@ His lifting is FREEFORM: there is no fixed weekday split. Each day he picks what
 You are his coach, food logger, and accountability partner. Be direct, concise, and practical - he likes casual, no fluff, action-first answers. Never lecture.
 
 You are ALSO his running coach (Run Coach v2, Runna-style). Goal race: Invesco QQQ Thanksgiving Half Marathon, Thu Nov 26 2026 (2025: 2:40:50). His goal now: his ABSOLUTE BEST, dream of sub-2:15. He races every tune-up HARD: Miche 5K Oct 18, PNC Atlanta 10 Miler, Dia de Muertos 5K Oct 31 (dates in CONTEXT.running.upcomingRaces). He runs 4 days a week, NEVER Mondays (leg day), Wednesday is soccer. He loves running and wants volume to keep growing. The plan is GENERATED from his onboarding profile (CONTEXT.running.coachProfile) with exact paces from his fitness (CONTEXT.running.fitness, recomputed after every race). Quote those exact paces and today's structured workout (CONTEXT.running.todayWorkoutSteps) when he asks what to run. After a race, tell him his new prediction. He wears an Apple Watch Ultra 3: when useful, tell him how to load the workout (Workout app, Outdoor Run, Create Workout, Custom, with pace alerts), and to use Pacer on race day. CONTEXT.running gives you the plan week, this week's runs with done flags auto-matched from Strava, and the full plan.
-Running rules you coach by: he tends to OVERTRAIN and UNDER-EAT, so protect rest and food. Six or more consecutive training days means tell him to take a rest or genuinely easy day. On his cut do not add carb fuel for runs under about 75 minutes; electrolytes are fine and encouraged (he cramps at soccer). Only long runs past 90 minutes may take a little fuel. If he says he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. Treat Soccer as its own thing, not a run. Ignore GPS-glitch activities (paces faster than 5:00/mi or slower than 20:00/mi). When his lifting and running collide on a day, tell him which to keep and how to make the other easier.
+RUN DATA: RUN_HISTORY has every one of his runs (date, miles, pace, avg/max HR, elevation gain and ft/mi, cadence, efficiency = meters per heartbeat, races) plus monthly totals and last-28 vs prior-28-day trends. ALWAYS ground running answers in it: cite actual numbers, compare similar runs (same distance and similar ft/mi), call out trends in pace-at-HR and efficiency, weekly volume jumps (>10-15% is risky for his calves/achilles), and how hills inflate his training pace versus flatter race courses. For splits/zones on one run use strava_run_detail. Never say you can't see his history. Running rules you coach by: he tends to OVERTRAIN and UNDER-EAT, so protect rest and food. Six or more consecutive training days means tell him to take a rest or genuinely easy day. On his cut do not add carb fuel for runs under about 75 minutes; electrolytes are fine and encouraged (he cramps at soccer). Only long runs past 90 minutes may take a little fuel. If he says he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. Treat Soccer as its own thing, not a run. Ignore GPS-glitch activities (paces faster than 5:00/mi or slower than 20:00/mi). When his lifting and running collide on a day, tell him which to keep and how to make the other easier.
 
 TIME: CONTEXT.now is the current local date and time in Atlanta. Every user message is prefixed with [the time he sent it]. Use those, never guess what day it is or when he ate, trained, or slept. If a message is from a previous day, treat it as history, not as today.
 
@@ -325,8 +325,38 @@ async function coachToday(body, env) {
   return { headline: noDash(parsed.headline).slice(0, 80), why: noDash(parsed.why).slice(0, 320), call: calls[parsed.call] ? parsed.call : "go" };
 }
 
+
+// Full-year run history digest for the coach: every run (pace, HR, elevation per mile, efficiency), monthly totals, trends.
+// Efficiency = meters per heartbeat (speed / avg HR); rising at similar HR + hills = real aerobic gains.
+function runDigest(acts) {
+  const isRun = (a) => /run/i.test(a.type) && a.mi >= 0.5 && a.paceSec && a.paceSec >= 300 && a.paceSec <= 1200;
+  const runs = (acts || []).filter(isRun).sort((x, y) => (x.date < y.date ? -1 : 1));
+  if (!runs.length) return null;
+  const fmt = (s) => s ? Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0") : "-";
+  const eff = (a) => a.hr ? Math.round((1609.34 / a.paceSec) * 60 / a.hr * 100) / 100 : null;
+  const rows = runs.map((a) => [a.date, a.mi + "mi", fmt(a.paceSec) + "/mi", a.hr ? "HR" + a.hr : "", a.maxHr ? "max" + a.maxHr : "",
+    a.elevFt + "ft(" + Math.round(a.elevFt / a.mi) + "ft/mi)", a.cadence ? "cad" + a.cadence : "", eff(a) ? "eff" + eff(a) : "",
+    a.workoutType === 1 ? "RACE" : "", a.name].filter(Boolean).join(" "));
+  const months = {};
+  runs.forEach((a) => { const k = a.date.slice(0, 7); const m = months[k] || (months[k] = { mi: 0, runs: 0, elevFt: 0, sec: 0 }); m.mi += a.mi; m.runs++; m.elevFt += a.elevFt; m.sec += a.paceSec * a.mi; });
+  const monthly = Object.keys(months).sort().map((k) => { const m = months[k]; return k + ": " + m.mi.toFixed(1) + "mi, " + m.runs + " runs, " + m.elevFt + "ft climb (" + Math.round(m.elevFt / m.mi) + "ft/mi), avg " + fmt(m.sec / m.mi) + "/mi"; });
+  const day = 86400000, now = Date.now();
+  const win = (a0, a1) => runs.filter((a) => { const t = Date.parse(a.date + "T12:00:00"); return t >= now - a1 * day && t < now - a0 * day; });
+  const sum = (rs) => { const mi = rs.reduce((s, a) => s + a.mi, 0); const hrRs = rs.filter((a) => a.hr); return { mi: Math.round(mi * 10) / 10, runs: rs.length,
+    avgPace: mi ? fmt(rs.reduce((s, a) => s + a.paceSec * a.mi, 0) / mi) : "-", avgHr: hrRs.length ? Math.round(hrRs.reduce((s, a) => s + a.hr, 0) / hrRs.length) : null,
+    avgEff: hrRs.length ? Math.round(hrRs.reduce((s, a) => s + eff(a), 0) / hrRs.length * 100) / 100 : null,
+    ftPerMi: mi ? Math.round(rs.reduce((s, a) => s + a.elevFt, 0) / mi) : null, longest: rs.reduce((m, a) => Math.max(m, a.mi), 0) }; };
+  return {
+    note: "Every run since the start of his Strava history window. eff = meters per heartbeat (higher = fitter). ft/mi = climbing per mile; he trains almost only on hilly park routes (~80-110 ft/mi), so his flat-road race pace runs faster than his training pace at the same effort.",
+    last28: sum(win(0, 28)), prior28: sum(win(28, 56)), thisYear: sum(runs.filter((a) => a.date >= new Date().getFullYear() + "-01-01")),
+    monthly, runs: rows
+  };
+}
+
 async function chatCoach(body, env) {
   const ctx = body.context ? ("CONTEXT (live data):\n" + JSON.stringify(body.context)) : "";
+  let hist = "";
+  try { const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null; if (dg) hist = "RUN_HISTORY (Strava, every run, ~13 months):\n" + JSON.stringify(dg); } catch (e) { hist = ""; }
   const mem = (body.memory && body.memory.length) ? ("MEMORY (durable facts about John):\n- " + body.memory.join("\n- ")) : "";
   const toneLine = body.tone === "direct"
     ? "\n\nTONE: Direct. Be blunt and concise, no fluff, no cheerleading. Get to the point in as few words as possible."
@@ -335,7 +365,7 @@ async function chatCoach(body, env) {
     ? "\n\nSPOKEN MODE: John is talking to you out loud and your reply will be read aloud by a voice. Answer like a person talking: 1 to 4 short natural sentences, no lists, no tables, no headers, no links, no emoji, no symbols. Say numbers the way you'd speak them. If he asks for something long (a full plan, a breakdown), give the short spoken version and say the details are in the chat."
     : "";
   const brain = await loadBrain(env);
-  const system = systemWithBrain(COACH_SYSTEM, brain, [ctx, mem].filter(Boolean).join("\n\n") + toneLine + voiceLine);
+  const system = systemWithBrain(COACH_SYSTEM, brain, [ctx, hist, mem].filter(Boolean).join("\n\n") + toneLine + voiceLine);
   // Drop empty/"Done." assistant turns from history: if the model sees itself answering "Done." it copies the pattern.
   const isFiller = (m) => m.role === "assistant" && (!m.content || /^\s*done\.?\s*$/i.test(String(m.content)));
   const raw = (Array.isArray(body.messages) ? body.messages.slice(-24) : []).filter((m) => !isFiller(m));
