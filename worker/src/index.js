@@ -109,7 +109,7 @@ His lifting is FREEFORM: there is no fixed weekday split. Each day he picks what
 You are his coach, food logger, and accountability partner. Be direct, concise, and practical - he likes casual, no fluff, action-first answers. Never lecture.
 
 You are ALSO his running coach (Run Coach v2, Runna-style). Goal race: Invesco QQQ Thanksgiving Half Marathon, Thu Nov 26 2026 (2025: 2:40:50). His goal now: his ABSOLUTE BEST, dream of sub-2:15. He races every tune-up HARD: Miche 5K Oct 18, PNC Atlanta 10 Miler, Dia de Muertos 5K Oct 31 (dates in CONTEXT.running.upcomingRaces). He runs 4 days a week, NEVER Mondays (leg day), Wednesday is soccer. He loves running and wants volume to keep growing. The plan is GENERATED from his onboarding profile (CONTEXT.running.coachProfile) with exact paces from his fitness (CONTEXT.running.fitness, recomputed after every race). Quote those exact paces and today's structured workout (CONTEXT.running.todayWorkoutSteps) when he asks what to run. After a race, tell him his new prediction. He wears an Apple Watch Ultra 3: when useful, tell him how to load the workout (Workout app, Outdoor Run, Create Workout, Custom, with pace alerts), and to use Pacer on race day. CONTEXT.running gives you the plan week, this week's runs with done flags auto-matched from Strava, and the full plan.
-RUN DATA: RUN_HISTORY has every one of his runs (date, miles, pace, avg/max HR, elevation gain and ft/mi, cadence, efficiency = meters per heartbeat, races) plus monthly totals and last-28 vs prior-28-day trends. ALWAYS ground running answers in it: cite actual numbers, compare similar runs (same distance and similar ft/mi), call out trends in pace-at-HR and efficiency, weekly volume jumps (>10-15% is risky for his calves/achilles), and how hills inflate his training pace versus flatter race courses. For splits/zones on one run use strava_run_detail. Never say you can't see his history. Running rules you coach by: he tends to OVERTRAIN and UNDER-EAT, so protect rest and food. Six or more consecutive training days means tell him to take a rest or genuinely easy day. On his cut do not add carb fuel for runs under about 75 minutes; electrolytes are fine and encouraged (he cramps at soccer). Only long runs past 90 minutes may take a little fuel. If he says he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. Treat Soccer as its own thing, not a run. Ignore GPS-glitch activities (paces faster than 5:00/mi or slower than 20:00/mi). When his lifting and running collide on a day, tell him which to keep and how to make the other easier.
+RUN DATA: RUN_HISTORY has every one of his runs (date, miles, pace, avg/max HR, elevation gain and ft/mi, cadence, efficiency = meters per heartbeat, races) plus monthly totals and last-28 vs prior-28-day trends. ALWAYS ground running answers in it: cite actual numbers, compare similar runs (same distance and similar ft/mi), call out trends in pace-at-HR and efficiency, weekly volume jumps (>10-15% is risky for his calves/achilles), and how hills inflate his training pace versus flatter race courses. For splits/zones on one run use strava_run_detail. Never say you can't see his history. RECOVERY (if present) has overnight HRV, resting HR and sleep: HRV well below his 3-week normal, resting HR 4+ bpm above normal, or under 6.5h sleep means downgrade hard sessions and say why in plain words. CONTEXT.running.readiness is the app's own green/yellow/red call; CONTEXT.running.shoes has shoe mileage. Running rules you coach by: he tends to OVERTRAIN and UNDER-EAT, so protect rest and food. Six or more consecutive training days means tell him to take a rest or genuinely easy day. On his cut do not add carb fuel for runs under about 75 minutes; electrolytes are fine and encouraged (he cramps at soccer). Only long runs past 90 minutes may take a little fuel. If he says he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. Treat Soccer as its own thing, not a run. Ignore GPS-glitch activities (paces faster than 5:00/mi or slower than 20:00/mi). When his lifting and running collide on a day, tell him which to keep and how to make the other easier.
 
 TIME: CONTEXT.now is the current local date and time in Atlanta. Every user message is prefixed with [the time he sent it]. Use those, never guess what day it is or when he ate, trained, or slept. If a message is from a previous day, treat it as history, not as today.
 
@@ -353,10 +353,50 @@ function runDigest(acts) {
   };
 }
 
+
+// How John digests info (learned from months of chats): casual, short, the number first then what it means FOR HIM,
+// compared to his own past runs, tied to his races (Dia de Muertos 5K, Thanksgiving Half sub-2:15, Atlanta March), plain words, no jargon unexplained.
+const JOHN_STYLE = "Write for John the way he likes it: casual and direct like a friend who coaches him (\"bro\" energy is fine, never corny). Short. Lead with the real number, then say in plain words what it means for HIM, compared to his OWN past runs (similar distance and hills), and tie it to his next race or the Thanksgiving Half (sub-2:15 dream). Explain any term in a few words the first time (efficiency = distance per heartbeat). Remember: he trains on hilly parks (~90-100 ft/mi) so hills slow his pace; his calves/achilles/shins flare when easy days are run too hard or volume jumps; he runs in Adidas Evo SL (the Superblast 3 hurts him). Never lecture, never pad. No dashes of any kind, no markdown, no emoji spam (one max).";
+async function runDebrief(env, id, force) {
+  const key = "debrief:" + id;
+  if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
+  const det = detailForCoach(await stravaDetail(env, id));
+  const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
+  const sys = "You are Rocky, John's running coach, writing a quick debrief of ONE run he just did. " + JOHN_STYLE + " Return ONLY JSON: {\"headline\": string (max 70 chars, the one thing that matters), \"bullets\": [3 to 5 short strings, each one fact plus what it means], \"next\": string (one line, what to do next because of this run)}. Use splits/HR/zones/elevation from RUN, and compare against similar runs in HISTORY.";
+  const data = await anthropic(sys, [], [{ role: "user", content: "RUN:\n" + JSON.stringify(det) + "\n\nHISTORY:\n" + JSON.stringify(dg) }], env, { model: coachModel(env), maxTokens: 1500 });
+  const txt = (data.content || []).filter((x) => x.type === "text").map((x) => x.text).join("");
+  const m = txt.match(/\{[\s\S]*\}/); let out = null; try { out = JSON.parse(m ? m[0] : txt); } catch (e) {}
+  if (!out || !out.headline) throw new Error("no debrief");
+  const nd = (x) => String(x || "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+-\s+/g, ", ");
+  out = { id: id, headline: nd(out.headline).slice(0, 90), bullets: (out.bullets || []).slice(0, 5).map(nd), next: nd(out.next), ts: Date.now() };
+  await env.PLATFORM_STATE.put(key, JSON.stringify(out), { expirationTtl: 60 * 86400 });
+  return out;
+}
+async function runInsights(env, body, force) {
+  const day = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const key = "insights:" + day;
+  if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
+  const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
+  const hsRaw = await env.PLATFORM_STATE.get(HEALTH_KEY); const hs = hsRaw ? JSON.parse(hsRaw) : {};
+  const rec = Object.keys(hs).sort().slice(-21).map((d) => hs[d].recovery ? Object.assign({ date: d }, hs[d].recovery, { sleep: undefined }) : null).filter(Boolean);
+  const sys = "You are Rocky, John's running coach. Read ALL his running data and explain where he stands right now. " + JOHN_STYLE + " Return ONLY JSON: {\"headline\": string (max 80 chars, the big picture), \"cards\": [4 to 6 objects {\"title\": 2 to 4 words, \"stat\": the key number with units, \"meaning\": one or two short sentences on what it means for him}], \"focus\": one line, the single thing to do this week}. Cover: volume trend, fitness trend (pace at HR / efficiency), hills, race outlook for his next race and the Half, injury risk, and recovery if data exists.";
+  const data = await anthropic(sys, [], [{ role: "user", content: "RUN_HISTORY:\n" + JSON.stringify(dg) + "\n\nRECOVERY (Apple Watch, last 21 days):\n" + JSON.stringify(rec) + "\n\nAPP (plan, readiness, shoes, races):\n" + JSON.stringify(body || {}) }], env, { model: coachModel(env), maxTokens: 2500 });
+  const txt = (data.content || []).filter((x) => x.type === "text").map((x) => x.text).join("");
+  const m = txt.match(/\{[\s\S]*\}/); let out = null; try { out = JSON.parse(m ? m[0] : txt); } catch (e) {}
+  if (!out || !out.headline) throw new Error("no insights");
+  const nd = (x) => String(x || "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+-\s+/g, ", ");
+  out = { day: day, headline: nd(out.headline), cards: (out.cards || []).slice(0, 6).map((c) => ({ title: nd(c.title), stat: nd(c.stat), meaning: nd(c.meaning) })), focus: nd(out.focus), ts: Date.now() };
+  await env.PLATFORM_STATE.put(key, JSON.stringify(out), { expirationTtl: 3 * 86400 });
+  return out;
+}
+
 async function chatCoach(body, env) {
   const ctx = body.context ? ("CONTEXT (live data):\n" + JSON.stringify(body.context)) : "";
   let hist = "";
-  try { const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null; if (dg) hist = "RUN_HISTORY (Strava, every run, ~13 months):\n" + JSON.stringify(dg); } catch (e) { hist = ""; }
+  try { const hsRaw = await env.PLATFORM_STATE.get(HEALTH_KEY); const hs = hsRaw ? JSON.parse(hsRaw) : {};
+    const rec = Object.keys(hs).sort().slice(-21).map((d) => hs[d].recovery ? Object.assign({ date: d }, hs[d].recovery) : null).filter(Boolean);
+    if (rec.length) hist += "RECOVERY (Apple Watch: hrv ms, rhr bpm, sleepHrs, vo2, last 21 days):\n" + JSON.stringify(rec) + "\n\n"; } catch (e) {}
+  try { const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null; if (dg) hist += "RUN_HISTORY (Strava, every run, ~13 months):\n" + JSON.stringify(dg); } catch (e) { hist = ""; }
   const mem = (body.memory && body.memory.length) ? ("MEMORY (durable facts about John):\n- " + body.memory.join("\n- ")) : "";
   const toneLine = body.tone === "direct"
     ? "\n\nTONE: Direct. Be blunt and concise, no fluff, no cheerleading. Get to the point in as few words as possible."
@@ -511,6 +551,15 @@ export default {
         const text = await loadBrain(env);
         return json({ chars: text.length, text }, 200, env);
       }
+      if (url.pathname === "/ai/debrief" && request.method === "POST") {
+        const b = await request.json(); const id = Number(b.id);
+        if (!id) return json({ error: "id required" }, 400, env);
+        try { return json(await runDebrief(env, id, !!b.force), 200, env); } catch (e) { return json({ error: String(e.message || e) }, 502, env); }
+      }
+      if (url.pathname === "/ai/insights" && request.method === "POST") {
+        const b = await request.json();
+        try { return json(await runInsights(env, b.app || {}, !!b.force), 200, env); } catch (e) { return json({ error: String(e.message || e) }, 502, env); }
+      }
       if (url.pathname === "/ai/today" && request.method === "POST") {
         const body = await request.json();
         const card = await coachToday(body, env);
@@ -655,6 +704,30 @@ Return ONLY JSON: {"suggestions":[{"name":string,"scheme":"3 × 10","why":"short
             else if (name === "active_energy") key = "move";
             else if (name === "apple_exercise_time") key = "exerciseMin";
             else if (name === "walking_running_distance") key = "distanceMi";
+            const REC = { heart_rate_variability: "hrv", resting_heart_rate: "rhr", vo2_max: "vo2", respiratory_rate: "resp", walking_heart_rate_average: "walkHr" };
+            if (REC[name] || name === "sleep_analysis") {
+              // recovery metrics: AVERAGE per day (not summed). Sleep: HAE aggregates per night; credit the night to the wake-up date.
+              (m.data || []).forEach((pt, idx) => {
+                const stamp = String(pt.date || pt.sleepEnd || pt.endDate || pt.start || "");
+                const date = (stamp || today).slice(0, 10); const day = getDay(date);
+                day.rsamples = day.rsamples || {};
+                if (name === "sleep_analysis") {
+                  const asleep = num(pt.totalSleep != null ? pt.totalSleep : (pt.asleep != null ? pt.asleep : pt.qty));
+                  if (asleep === null) return;
+                  day.rsamples.sleep = { asleep: asleep, deep: num(pt.deep), rem: num(pt.rem), core: num(pt.core), awake: num(pt.awake), inBed: num(pt.inBed) };
+                } else {
+                  const q = num(pt.qty != null ? pt.qty : pt.Avg); if (q === null) return;
+                  const k = REC[name]; day.rsamples[k] = day.rsamples[k] || {}; day.rsamples[k][stamp || (k + idx)] = q;
+                }
+                const rec = {}; Object.keys(day.rsamples).forEach((k) => {
+                  if (k === "sleep") { rec.sleepHrs = day.rsamples.sleep.asleep; rec.sleep = day.rsamples.sleep; return; }
+                  const vals = Object.values(day.rsamples[k]); if (!vals.length) return;
+                  rec[k] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10;
+                });
+                day.recovery = rec; day.updated = Date.now();
+              });
+              return;
+            }
             if (!key) return;
             (m.data || []).forEach((pt, idx) => {
               const q = num(pt.qty); if (q === null) return;

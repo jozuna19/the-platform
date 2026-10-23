@@ -575,6 +575,21 @@
   .fitcard .fc-top{display:flex;justify-content:space-between;align-items:flex-end}.fitcard .fc-big{font-size:28px;font-weight:800;line-height:1.1}
   .fitcard .fc-sub{font-size:12.5px;color:var(--muted);margin-top:6px;line-height:1.45}
   .ultracard summary{cursor:pointer}.ultracard .ut{margin-top:12px}.ultracard .ut b{font-size:13px}.ultracard .ut p{margin:3px 0 0;font-size:12.5px;color:var(--muted);line-height:1.45}
+  /* Run Coach v3 */
+  .rdy{border-left-color:var(--muted)} .rdy[data-lvl="green"]{border-left-color:#3FB27F} .rdy[data-lvl="yellow"]{border-left-color:#E8B23A} .rdy[data-lvl="red"]{border-left-color:#E0576B}
+  .rdy .rdy-score{font-size:26px;font-weight:800} .rdy-list{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.5} .rdy-p{font-size:13px;color:var(--muted);margin:8px 0 0;line-height:1.45}
+  .rdy-act{margin-top:10px;font-size:13px;color:var(--muted)}
+  .insights .ins-head{font-size:15px;font-weight:700;margin-bottom:10px;text-wrap:balance}
+  .ins-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px} .ins-c{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:10px 12px}
+  .ins-c span{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)} .ins-c b{display:block;font-size:18px;margin:2px 0} .ins-c p{margin:0;font-size:12.5px;line-height:1.4;color:var(--muted)}
+  .ins-focus{margin-top:10px;font-size:13px;padding:10px 12px;border-radius:var(--r);background:var(--surface-2)}
+  .ins-grid{display:grid;grid-template-columns:1fr;gap:12px;margin-top:14px} .ins-chart small,.insights>small{display:block;font-size:12px;color:var(--muted);line-height:1.4;margin-top:4px}
+  .ins-t{font-size:12px;font-weight:700;margin-bottom:4px} .ins-t .up{color:#3FB27F} .ins-t .dn{color:#E0576B}
+  .ins-races{display:flex;flex-direction:column;gap:4px;font-size:13px} .ins-races div{display:flex;justify-content:space-between}
+  .debrief .db-h{font-size:15px;font-weight:700;margin-bottom:6px} .db-l{margin:0;padding-left:18px;font-size:13px;line-height:1.5} .db-n{margin-top:8px;font-size:13px;color:var(--gold);font-weight:600}
+  .shoe{padding:10px 0;border-bottom:1px solid var(--border)} .shoe:last-of-type{border-bottom:0} .shoe-h{display:flex;justify-content:space-between;font-size:13.5px;margin-bottom:6px}
+  .shoe small{display:block;font-size:12px;color:#E8B23A;margin-top:4px} .shoe-b{font-size:12px;margin-top:4px;color:var(--muted)} .shoe.warn .bar span{background:#E8B23A}
+  @media (min-width:640px){.ins-grid{grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
@@ -873,6 +888,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=47"></script>
+<script src="app.js?v=48"></script>
 </body>
 </html>

@@ -61,7 +61,7 @@ db.memory=db.memory||[]; // durable facts the coach remembers
 db.recipes=db.recipes||[]; // saved recipes (per-serving macros)
 db.feel=db.feel||{};       // daily check-in {date:{mood,tags,ts}} the run coach reads
 db.coachToday=db.coachToday||{}; // cached run-coach card per day {date:{key,headline,why,call,ts}}
-db.runProfile=db.runProfile||null; db.genPlan=db.genPlan||null;
+db.runProfile=db.runProfile||null; db.genPlan=db.genPlan||null; db.shoes=db.shoes||null;
 db.runPlan=db.runPlan||{};   // plan edits by date: {type,mi,note} to override/add, or {removed:true}
 db.races=db.races||{};       // race edits by name: {d,where,dist,goal,done,result} or {removed:true}
 if(db.health){delete db.health;} // health now lives server-side in its own store
@@ -114,7 +114,7 @@ function pull(cb){
        db.runs=db.runs||[];db.food=db.food||{};db.dtype=db.dtype||{};db.meta=db.meta||{updated:0};
        db.settings=db.settings||{eatBack:false};db.meals=db.meals||[];
        db.chat=db.chat||[];db.memory=db.memory||[];db.recipes=db.recipes||[];
-       db.feel=db.feel||{};db.coachToday=db.coachToday||{};db.runPlan=db.runPlan||{};db.races=db.races||{};db.runProfile=db.runProfile||null;db.genPlan=db.genPlan||null;indexRunPlan();
+       db.feel=db.feel||{};db.coachToday=db.coachToday||{};db.runPlan=db.runPlan||{};db.races=db.races||{};db.runProfile=db.runProfile||null;db.genPlan=db.genPlan||null;indexRunPlan();ensureRunV3();
        localSave();
      }
      synced=true;
@@ -1381,6 +1381,124 @@ function ultraCard(){
     ULTRA_TIPS.map(function(t){ return '<div class="ut"><b>'+esc(t[0])+'</b><p>'+esc(t[1])+'</p></div>'; }).join("")+'</details>';
 }
 
+/* ---------- Run Coach v3: readiness, shoes, insights, debriefs ---------- */
+function api(path,body){ return fetch(cfg.url.replace(/\/$/,"")+path,{method:"POST",headers:{"Authorization":"Bearer "+cfg.tok,"Content-Type":"application/json"},body:JSON.stringify(body||{})}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}); }
+function ensureRunV3(){ db.shoes=db.shoes||[{id:"evo",name:"Adidas Evo SL",limit:450,startMi:0,added:"2026-09-01"},{id:"sb3",name:"ASICS Superblast 3",limit:500,startMi:0,added:"2026-09-01",retired:false}];
+  db.runShoe=db.runShoe||{}; db.settings=db.settings||{}; if(!db.settings.defaultShoe)db.settings.defaultShoe="evo"; db.readyApplied=db.readyApplied||{}; }
+
+/* readiness: overnight HRV + resting HR vs his own 28-day normal, last night's sleep, and training load */
+function recDays(){ return Object.keys(HEALTH||{}).sort().filter(function(d){return HEALTH[d]&&HEALTH[d].recovery;}).map(function(d){return Object.assign({d:d},HEALTH[d].recovery);}); }
+function readiness(){
+  var k=iso(TODAY), rs=recDays(), out={score:null,level:"none",reasons:[],have:rs.length>0};
+  var recent=rs.filter(function(r){return r.d>=iso(new Date(TODAY.getTime()-2*864e5));});
+  var base=rs.filter(function(r){return r.d<k&&r.d>=iso(new Date(TODAY.getTime()-29*864e5));});
+  var mean=function(a){return a.length?a.reduce(function(s,x){return s+x;},0)/a.length:null;}, sd=function(a){var m=mean(a);return a.length>2?Math.sqrt(mean(a.map(function(x){return (x-m)*(x-m);}))):null;};
+  var score=100, last=recent[recent.length-1];
+  if(last){
+    var hb=base.map(function(r){return r.hrv;}).filter(Number), rb=base.map(function(r){return r.rhr;}).filter(Number);
+    if(last.hrv&&hb.length>=5){ var m=mean(hb),s=sd(hb)||m*0.1, z=(last.hrv-m)/s;
+      if(z<-1){score-=25;out.reasons.push("HRV "+Math.round(last.hrv)+" ms, well under your normal "+Math.round(m)+" (body still stressed)");}
+      else if(z<-0.5){score-=12;out.reasons.push("HRV "+Math.round(last.hrv)+" ms, a bit under your normal "+Math.round(m));}
+      else out.reasons.push("HRV "+Math.round(last.hrv)+" ms, right at or above your normal "+Math.round(m)+" ✓"); }
+    if(last.rhr&&rb.length>=5){ var mr=mean(rb), dr=last.rhr-mr;
+      if(dr>=5){score-=20;out.reasons.push("Resting HR "+Math.round(last.rhr)+", "+Math.round(dr)+" above your normal (fatigue or getting sick)");}
+      else if(dr>=3){score-=10;out.reasons.push("Resting HR "+Math.round(last.rhr)+", a little high ("+Math.round(mr)+" normal)");}
+      else out.reasons.push("Resting HR "+Math.round(last.rhr)+", normal ✓"); }
+    if(last.sleepHrs!=null){ var sh=last.sleepHrs;
+      if(sh<6){score-=20;out.reasons.push("Only "+sh.toFixed(1)+"h sleep");} else if(sh<7){score-=10;out.reasons.push(sh.toFixed(1)+"h sleep, a bit short");} else out.reasons.push(sh.toFixed(1)+"h sleep ✓"); }
+  }
+  var wk=weekMiles(5), cur=wk[wk.length-1].mi, prev=wk.slice(0,4).reduce(function(s,w){return s+w.mi;},0)/4;
+  if(prev>3&&cur>prev*1.35){score-=10;out.reasons.push("This week's miles ("+cur+") are way above your usual "+prev.toFixed(1));}
+  var st=trainStreak(); if(st>=6){score-=10;out.reasons.push(st+" training days in a row");}
+  if(!last&&!out.reasons.length) return out;
+  out.score=Math.max(0,Math.min(100,score)); out.level=out.score>=75?"green":out.score>=50?"yellow":"red";
+  return out;
+}
+var HARD={tempo:1,interval:1,long:1};
+function autoDowngrade(){
+  var k=iso(TODAY), p=planFor(k), r=readiness(); if(!p||!HARD[p.type]||planDone(p)||db.readyApplied[k])return;
+  if(r.level==="red"){ db.readyApplied[k]={from:{type:p.type,mi:p.mi,note:p.note},ts:Date.now()}; editPlan(k,{type:"easy",mi:Math.min(p.mi,3),note:"auto-swapped: recovery is red today"}); toast("Recovery is red, today swapped to easy"); }
+}
+function readinessCard(){
+  var r=readiness(), k=iso(TODAY), p=planFor(k), ap=db.readyApplied[k];
+  if(!r.have&&r.level==="none") return '<article class="card rdy"><div class="head"><h2>Recovery check</h2></div><p class="rdy-p">Turn this on: in <b>Health Auto Export</b>, add <b>Heart Rate Variability, Resting Heart Rate, Sleep Analysis</b> and <b>VO2 Max</b> to the automation that already sends your workouts. After one night of data, this card tells you every morning if you\'re good to go hard, and auto-swaps hard days when you\'re cooked.</p></article>';
+  var lab={green:"Good to go",yellow:"Go, but ease up",red:"Back off today"}[r.level]||"Recovery";
+  var act='';
+  if(ap&&!ap.undone) act='<div class="rdy-act">Swapped today\'s '+esc(ap.from.type)+' '+ap.from.mi+' mi to easy. <button class="lk" id="rdyUndo">undo</button></div>';
+  else if(p&&HARD[p.type]&&r.level==="yellow") act='<button class="btn ghost full" id="rdySwap" style="margin-top:10px">Make today easy instead ('+Math.min(p.mi,3)+' mi)</button>';
+  return '<article class="card rdy" data-lvl="'+r.level+'"><div class="head"><h2>'+lab+'</h2><span class="rdy-score num">'+(r.score==null?"–":r.score)+'</span></div><ul class="rdy-list">'+r.reasons.map(function(x){return '<li>'+esc(x)+'</li>';}).join("")+'</ul>'+act+'</article>';
+}
+
+/* shoes */
+function shoeOf(a){ var s=db.runShoe[a.id]; if(s==='none')return null; if(s)return s; var def=db.shoes.filter(function(x){return x.id===db.settings.defaultShoe;})[0]; return (def&&a.date>=def.added)?def.id:null; }
+function shoeMiles(){ var m={}; db.shoes.forEach(function(s){m[s.id]=+s.startMi||0;}); (STRAVA.acts||[]).filter(isRunAct).forEach(function(a){var s=shoeOf(a); if(s&&m[s]!=null)m[s]+=a.mi;}); return m; }
+function shoesPanel(){
+  var m=shoeMiles();
+  return '<section class="panel"><h3>Shoes</h3>'+db.shoes.filter(function(s){return !s.retired;}).map(function(s){var mi=m[s.id]||0,pct=Math.min(1,mi/(s.limit||450));
+    return '<div class="shoe'+(pct>=0.8?" warn":"")+'"><div class="shoe-h"><b>'+esc(s.name)+(db.settings.defaultShoe===s.id?' <span class="pill">default</span>':'')+'</b><span class="num">'+Math.round(mi)+' / '+s.limit+' mi</span></div><div class="bar"><span style="--p:'+pct+'"></span></div>'+
+      (pct>=0.8?'<small>Getting worn, foam stops protecting your calves soon. Start breaking in a new pair.</small>':'')+'<div class="shoe-b"><button class="lk" data-shoedef="'+s.id+'">make default</button> · <button class="lk" data-shoeedit="'+s.id+'">edit</button></div></div>';}).join("")+
+    '<button class="btn ghost full" id="shoeAdd" style="margin-top:8px">➕ Add a pair</button><p class="empty" style="padding-top:8px">New runs count toward your default pair. Change a run\'s shoe from its detail view.</p></section>';
+}
+function editShoe(id){
+  var s=id?db.shoes.filter(function(x){return x.id===id;})[0]:null;
+  document.getElementById("fmTitle").textContent=s?"Edit shoes":"Add shoes";
+  document.getElementById("fmBody").innerHTML='<input id="shName" placeholder="e.g. Adidas Evo SL (black)" value="'+esc(s?s.name:"")+'" style="width:100%;margin-bottom:10px"><div class="amtrow"><input id="shStart" type="number" placeholder="miles already on them" value="'+(s?s.startMi:0)+'" style="flex:1"><input id="shLim" type="number" placeholder="retire at" value="'+(s?s.limit:450)+'" style="flex:1"></div><button class="btn full" id="shSave" style="margin-top:12px">Save</button>'+(s?'<button class="btn ghost full" id="shRet" style="margin-top:8px">Retire this pair</button>':'');
+  openModal("foodModal");
+  document.getElementById("shSave").addEventListener("click",function(){ var n=document.getElementById("shName").value.trim(); if(!n){toast("Name it");return;}
+    if(s){s.name=n;s.startMi=+document.getElementById("shStart").value||0;s.limit=+document.getElementById("shLim").value||450;}
+    else db.shoes.push({id:"s"+Date.now(),name:n,startMi:+document.getElementById("shStart").value||0,limit:+document.getElementById("shLim").value||450,added:iso(TODAY)});
+    save(); closeModal("foodModal"); drawRun(); });
+  var rt=document.getElementById("shRet"); if(rt)rt.addEventListener("click",function(){s.retired=true; if(db.settings.defaultShoe===s.id){var nx=db.shoes.filter(function(x){return !x.retired;})[0]; db.settings.defaultShoe=nx?nx.id:null;} save(); closeModal("foodModal"); drawRun();});
+}
+
+/* insights: efficiency trend, hill-adjusted pace, race predictions, Rocky's plain-English read */
+function effOf(a){ return a.hr?(1609.34/a.paceSec)*60/a.hr:null; }
+function flatEq(a){ var fpm=a.mi?a.elevFt/a.mi:0; return a.paceSec-0.18*fpm; } // ~18 s/mi per 100 ft/mi of climbing (rough)
+function sparkSvg(vals,opts){ var W=320,H=90,p=6; var v=vals.filter(function(x){return x!=null;}); if(v.length<3)return '<div class="empty">Not enough runs yet.</div>';
+  var lo=Math.min.apply(null,v),hi=Math.max.apply(null,v); if(hi-lo<1e-6)hi=lo+1; var X=function(i){return p+(W-2*p)*i/(vals.length-1);}, Y=function(x){var q=(x-lo)/(hi-lo); if(opts.invert)q=1-q; return H-p-(H-2*p)*q;};
+  var dots=vals.map(function(x,i){return x==null?'':'<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(x).toFixed(1)+'" r="2.4" fill="'+opts.color+'" opacity=".45"/>';}).join("");
+  var roll=vals.map(function(x,i){var w=vals.slice(Math.max(0,i-4),i+1).filter(function(y){return y!=null;}); return w.length?w.reduce(function(s,y){return s+y;},0)/w.length:null;});
+  var path=roll.map(function(x,i){return x==null?'':((i?"L":"M")+X(i).toFixed(1)+","+Y(x).toFixed(1));}).join(" ").replace(/^ *L/,"M");
+  return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:90px;display:block">'+dots+'<path d="'+path+'" fill="none" stroke="'+opts.color+'" stroke-width="2.2" stroke-linecap="round"/></svg>'; }
+var INSIGHTS=null, INS_BUSY=false;
+function loadInsights(force){
+  if(INS_BUSY||!cfg.url||!cfg.tok||!STRAVA.fetchedAt)return; if(INSIGHTS&&!force&&INSIGHTS.day===iso(TODAY))return; INS_BUSY=true;
+  var r=readiness(), m=shoeMiles();
+  api("/ai/insights",{force:!!force,app:{readiness:{score:r.score,level:r.level,reasons:r.reasons},shoes:db.shoes.filter(function(s){return !s.retired;}).map(function(s){return s.name+": "+Math.round(m[s.id]||0)+"/"+s.limit+" mi";}),
+    nextRaces:racesAll().filter(function(x){return !x.done&&x.d>=iso(TODAY);}).slice(0,3).map(function(x){return x.name+" "+x.d;}),goal:db.runProfile&&db.runProfile.goalSec?hms(db.runProfile.goalSec):"best"}})
+   .then(function(j){INS_BUSY=false; INSIGHTS=(j&&j.headline)?j:{day:iso(TODAY),headline:"Couldn't load Rocky's read right now. Tap refresh.",cards:[],focus:""}; drawRun();});
+}
+function insightsPanel(){
+  var runs=(STRAVA.acts||[]).filter(isRunAct).slice().sort(function(a,b){return a.date<b.date?-1:1;}).filter(function(a){return a.date>=iso(new Date(TODAY.getTime()-180*864e5));});
+  var effs=runs.map(effOf), fe=runs.map(flatEq), raw=runs.map(function(a){return a.paceSec;});
+  var e0=effs.slice(0,5).filter(Number), e1=effs.slice(-5).filter(Number); var avg=function(a){return a.length?a.reduce(function(s,x){return s+x;},0)/a.length:null;};
+  var de=(avg(e0)&&avg(e1))?Math.round((avg(e1)/avg(e0)-1)*100):null;
+  var fpm=runs.length?Math.round(runs.reduce(function(s,a){return s+a.elevFt;},0)/runs.reduce(function(s,a){return s+a.mi;},0)):0;
+  var recentRaw=avg(raw.slice(-5)), recentFlat=avg(fe.slice(-5));
+  var races=(STRAVA.acts||[]).filter(function(a){return isRunAct(a)&&a.workoutType===1&&a.mi>=2.9;}).sort(function(a,b){return a.date<b.date?-1:1;});
+  var ins=INSIGHTS;
+  var read=ins?('<div class="ins-head">'+esc(ins.headline)+'</div><div class="ins-cards">'+ins.cards.map(function(c){return '<div class="ins-c"><span>'+esc(c.title)+'</span><b class="num">'+esc(c.stat)+'</b><p>'+esc(c.meaning)+'</p></div>';}).join("")+'</div>'+(ins.focus?'<div class="ins-focus">🎯 '+esc(ins.focus)+'</div>':''))
+    :'<div class="skel" style="height:16px;width:70%;margin-bottom:10px">&nbsp;</div><div class="skel" style="height:70px">&nbsp;</div>';
+  return '<section class="panel insights"><h3>Your numbers · Rocky\'s read <button class="lk" id="insRefresh" style="float:right;font-size:11px">refresh</button></h3>'+read+
+    '<div class="ins-grid">'+
+      '<div class="ins-chart"><div class="ins-t">Fitness (distance per heartbeat)'+(de!=null?' <b class="'+(de>=0?"up":"dn")+'">'+(de>=0?"+":"")+de+'%</b>':'')+'</div>'+sparkSvg(effs,{color:"var(--gold)"})+'<small>Each dot is a run, the line is your 5-run average. Going up = same effort, more speed.</small></div>'+
+      '<div class="ins-chart"><div class="ins-t">Hills · '+fpm+' ft of climb per mile</div>'+sparkSvg(fe,{color:"#5AA9E6",invert:true})+'<small>Your recent pace '+fmtPace(recentRaw)+'/mi is about <b>'+fmtPace(recentFlat)+'/mi on flat ground</b>. Races on flatter courses should feel faster than training.</small></div>'+
+    '</div>'+
+    (races.length?'<div class="ins-t" style="margin-top:12px">Race-based Half prediction</div><div class="ins-races">'+races.map(function(a){var v=vdotFrom(a.mi*1609.34,a.min*60);return '<div><span>'+esc(a.name.slice(0,22))+' · '+niceDate(a.date,{month:"short",day:"numeric"})+'</span><b class="num">'+hms(predictSec(v,21097.5))+'</b></div>';}).join("")+'</div><small>Predictions assume you build the long-run miles. Your longest recent run decides how close you get.</small>':'')+
+  '</section>';
+}
+
+/* post-run debrief: Rocky breaks down your latest run automatically */
+var DEBRIEF={};
+function getDebrief(id,force,cb){ if(DEBRIEF[id]&&!force){cb&&cb(DEBRIEF[id]);return;} if(!cfg.url||!cfg.tok)return; DEBRIEF[id]=DEBRIEF[id]||{loading:true};
+  api("/ai/debrief",{id:id,force:!!force}).then(function(j){ DEBRIEF[id]=j&&j.headline?j:{error:true}; cb&&cb(DEBRIEF[id]); }); }
+function debriefHtml(d){ if(!d||d.loading)return '<div class="skel" style="height:14px;width:60%;margin-bottom:8px">&nbsp;</div><div class="skel" style="height:50px">&nbsp;</div>';
+  if(d.error)return '<div class="empty">Couldn\'t write the breakdown right now.</div>';
+  return '<div class="db-h">'+esc(d.headline)+'</div><ul class="db-l">'+d.bullets.map(function(b){return '<li>'+esc(b)+'</li>';}).join("")+'</ul>'+(d.next?'<div class="db-n">Next: '+esc(d.next)+'</div>':''); }
+function latestDebriefCard(){ var last=(STRAVA.acts||[]).filter(isRunAct)[0]; if(!last)return "";
+  if(!DEBRIEF[last.id]) getDebrief(last.id,false,function(){drawRun();});
+  return '<section class="panel debrief"><h3>Rocky on your last run · '+last.mi.toFixed(1)+' mi '+niceDate(last.date,{weekday:"short"})+'</h3>'+debriefHtml(DEBRIEF[last.id])+'</section>'; }
+
 /* ---------- RUN: races, the 10-week Half plan, Strava, coach card ---------- */
 var RACES=[
   {d:"2026-07-04",name:"Peachtree Road Race 10K",where:"Atlanta",done:true,result:"1:11"},
@@ -1458,7 +1576,7 @@ function thisWeekPlan(){var ws=weekStartMon(TODAY),out=[];for(var i=0;i<7;i++){v
 
 function pullStrava(force,cb){
   if(!cfg.url||!cfg.tok){ if(cb)cb(); return; }
-  fetch(cfg.url.replace(/\/$/,"")+"/strava/activities?days=70"+(force?"&force=1":""),{headers:{"Authorization":"Bearer "+cfg.tok}})
+  fetch(cfg.url.replace(/\/$/,"")+"/strava/activities?days=400"+(force?"&force=1":""),{headers:{"Authorization":"Bearer "+cfg.tok}})
    .then(function(r){return r.ok?r.json():null;})
    .then(function(j){ if(!j){ if(cb)cb(); return; }
      STRAVA.connected=!!j.connected; STRAVA.acts=j.acts||[]; STRAVA.fetchedAt=j.fetchedAt||Date.now(); STRAVA.athlete=j.athlete||null;
@@ -1568,7 +1686,7 @@ function openPlanEditor(d){
   var rm=document.getElementById("peRemove"); if(rm)rm.addEventListener("click",function(){editPlan(d,null);closeModal("foodModal");toast("Run removed");});
 }
 function drawRun(){
-  var box=document.getElementById("runBody"); if(!box)return;
+  var box=document.getElementById("runBody"); if(!box)return; ensureRunV3(); if(STRAVA.fetchedAt)autoDowngrade();
   var k=iso(TODAY),p=planFor(k),d=p?planDone(p):null,wk=planWeekIndex(),conn=STRAVA.connected;
   var goal=racesAll().filter(function(r){return r.goal;})[0],next=racesAll().filter(function(r){return !r.done&&r.d>=k;})[0];
   // race strip + plan progress
@@ -1622,7 +1740,15 @@ function drawRun(){
       return '<button class="pw-r'+(dn?" done":"")+(q.d===k?" today":"")+'" data-edit="'+q.d+'"><span class="chk">'+(dn?"✓":"")+'</span><span class="pw-d">'+niceDate(q.d,{weekday:"short",month:"numeric",day:"numeric"})+'</span><span class="pw-l">'+esc(planLabel(q))+(q.edited?' <span class="pw-e">edited</span>':'')+'</span>'+(dn?'<span class="pw-a num">'+dn.mi.toFixed(1)+' mi</span>':'<span class="pw-a" style="color:var(--muted)">›</span>')+'</button>';}).join("")+'</div>';}).join("")+
     '<button class="btn ghost full" id="addRunBtn" style="margin-top:12px">➕ Add a run</button><p class="empty" style="padding:8px 0 0">Tap any run to change it. You can also just tell Rocky ("move Thursday to Friday", "make Saturday 5 miles").</p></details>';
   var connect=conn===false?'<article class="card" style="border-left-color:#FC4C02"><div class="head"><h2>Connect Strava</h2></div><p style="font-size:13px;color:var(--muted);margin:10px 0 14px">Your watch already logs every run to Strava. Connect once and the plan checks itself off, the coach sees your real paces, and nothing gets typed twice.</p><button class="btn full" id="stravaConnectBtn" style="background:#FC4C02;border-color:#FC4C02;color:#fff">Connect Strava</button></article>':'';
-  box.innerHTML=strip+(db.runProfile?"":onboardCard())+prog+today+rail+detail+(db.runProfile?fitnessCard():"")+bars+rec+plan+ultraCard()+connect;
+  box.innerHTML=strip+readinessCard()+(db.runProfile?"":onboardCard())+prog+today+rail+detail+(STRAVA.connected?latestDebriefCard():"")+(db.runProfile?fitnessCard():"")+(STRAVA.connected?insightsPanel():"")+bars+rec+shoesPanel()+plan+ultraCard()+connect;
+  var on=function(id,fn){var e=document.getElementById(id); if(e)e.addEventListener("click",fn);};
+  on("rdySwap",function(){var k=iso(TODAY),p=planFor(k); db.readyApplied[k]={from:{type:p.type,mi:p.mi,note:p.note},ts:Date.now()}; editPlan(k,{type:"easy",mi:Math.min(p.mi,3),note:"swapped: recovery"}); toast("Today is easy now");});
+  on("rdyUndo",function(){var k=iso(TODAY),a=db.readyApplied[k]; if(a){editPlan(k,a.from); db.readyApplied[k]={undone:true,from:a.from}; save(); drawRun(); toast("Back to the original plan");}});
+  on("insRefresh",function(){INSIGHTS=null; loadInsights(true); drawRun();});
+  on("shoeAdd",function(){editShoe(null);});
+  Array.prototype.forEach.call(box.querySelectorAll("[data-shoedef]"),function(b){b.addEventListener("click",function(){db.settings.defaultShoe=b.dataset.shoedef; save(); drawRun();});});
+  Array.prototype.forEach.call(box.querySelectorAll("[data-shoeedit]"),function(b){b.addEventListener("click",function(){editShoe(b.dataset.shoeedit);});});
+  loadInsights(false);
   var obs=document.getElementById("obStart"); if(obs)obs.addEventListener("click",openRunOnboarding);
   var rbb=document.getElementById("rebuildBtn"); if(rbb)rbb.addEventListener("click",openRunOnboarding);
   Array.prototype.forEach.call(box.querySelectorAll(".mood"),function(b){b.addEventListener("click",function(){setFeel(b.dataset.mood,null);});});
@@ -1700,8 +1826,13 @@ function renderRunDetail(d){
   if(d.laps&&d.laps.length>1){ h+='<section class="panel" style="padding:12px 14px"><h3>Laps</h3><table><thead><tr><th>Lap</th><th style="text-align:right">Dist</th><th style="text-align:right">Pace</th><th style="text-align:right">HR</th></tr></thead><tbody>'+d.laps.map(function(l){return '<tr><td>'+l.n+'</td><td class="n">'+l.mi.toFixed(2)+'</td><td class="n">'+fmtPace(l.paceSec)+'</td><td class="n">'+(l.avgHr||"—")+'</td></tr>';}).join("")+'</tbody></table></section>'; }
   var meta=[]; if(d.device)meta.push(d.device); if(d.gear)meta.push(d.gear); if(d.city)meta.push(d.city); if(d.elevHighFt!=null)meta.push("elev "+d.elevLowFt+"–"+d.elevHighFt+" ft"); if(d.start)meta.push("started "+new Date(d.start).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"}));
   if(meta.length) h+='<div class="empty" style="padding:4px 0 12px">'+esc(meta.join(" · "))+'</div>';
+  h+='<section class="panel debrief" id="rdDeb"><h3>Rocky\'s breakdown</h3>'+debriefHtml(DEBRIEF[d.id]||{loading:true})+'</section>';
+  var curShoe=shoeOf({id:d.id,date:d.date});
+  h+='<div class="amtrow" style="margin:0 0 12px;align-items:center"><span class="eyebrow" style="flex:none">Shoes</span><select id="rdShoe" style="flex:1"><option value="">none</option>'+db.shoes.map(function(s){return '<option value="'+s.id+'"'+(s.id===curShoe?' selected':'')+'>'+esc(s.name)+(s.retired?' (retired)':'')+'</option>';}).join("")+'</select></div>';
   h+='<button class="btn gold full" id="rdAsk">💬 Ask Rocky to break this run down</button>';
   body.innerHTML=h;
+  getDebrief(d.id,false,function(x){var el=document.getElementById("rdDeb"); if(el)el.innerHTML='<h3>Rocky\'s breakdown</h3>'+debriefHtml(x);});
+  document.getElementById("rdShoe").addEventListener("change",function(e){ if(e.target.value)db.runShoe[d.id]=e.target.value; else db.runShoe[d.id]="none"; save(); drawRun(); toast("Shoe saved"); });
   document.getElementById("rdAsk").addEventListener("click",function(){ closeRunDetail(); coachOpen(); var ta=document.getElementById("coachText"); ta.value="Break down my run \""+d.name+"\" on "+d.date+" (Strava id "+d.id+"): splits, heart rate, what went well, what to fix, and how it fits my plan."; coachSend(); });
 }
 (function(){ var c=document.getElementById("rdClose"); if(c)c.addEventListener("click",closeRunDetail); })();
@@ -1862,6 +1993,8 @@ function coachContext(){
         recentActivities:STRAVA.acts.filter(function(a){return a.date>=sk;}).map(function(a){return a.date+" "+a.type+" "+(a.mi?a.mi+"mi ":"")+Math.round(a.min)+"min"+(a.paceSec?" @"+fmtPace(a.paceSec):"")+(a.hr?" HR"+a.hr:"")+(a.cadence?" cad"+a.cadence:"")+(isGlitch(a)?" (GPS glitch, ignore)":"")+" (id "+a.id+")";}),
         upcomingRaces:racesAll().filter(function(r){return !r.done&&r.d>=k;}).map(function(r){return r.name+" "+r.d+" (in "+daysUntil(r.d)+"d)"+(r.goal?" GOAL":"");}),
         fullPlan:allPlan().filter(function(q){return q.d>=k;}).map(function(q){return q.d+" "+q.type+" "+q.mi+"mi"+(q.note?" ("+q.note+")":"")+(q.edited?" [edited]":"");}),
+        readiness:(function(){var r=readiness();return r.level==='none'?'no recovery data yet':{score:r.score,level:r.level,reasons:r.reasons};})(),
+        shoes:(function(){var m=shoeMiles();return db.shoes.filter(function(s){return !s.retired;}).map(function(s){return s.name+': '+Math.round(m[s.id]||0)+'/'+s.limit+' mi'+(db.settings.defaultShoe===s.id?' (default)':'');});})(),
         coachProfile:db.runProfile?{goalRace:db.runProfile.goalRace,goalTime:db.runProfile.goalSec?hms(db.runProfile.goalSec):"absolute best",runDays:db.runProfile.days.map(function(d){return DOW_N[d];}),longDay:DOW_N[db.runProfile.longDay],workoutDay:DOW_N[db.runProfile.qualityDay],build:db.runProfile.push?"push":"steady"}:"not onboarded yet (tell him to tap Build my plan on the Run tab)",
         fitness:(function(){var f=runFitness();if(!f)return null;return {basedOn:f.label,predicted:{"5K":hms(predictSec(f.vdot,5000)),"10mi":hms(predictSec(f.vdot,16093.4)),half:hms(predictSec(f.vdot,21097.5))},paces:{easy:zoneTxt("E"),threshold:zoneTxt("T"),interval:zoneTxt("I"),halfPace:zoneTxt(db.runProfile.goalSec?"G":"HM")}};})(),
         todayWorkoutSteps:(rp&&rp.steps)?rp.steps.map(function(s){return stepTxt(s,curZones());}):null,
@@ -2111,7 +2244,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=47; // bump this + version.json + ?v= on every release
+var APPVER=48; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
