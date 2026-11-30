@@ -557,6 +557,18 @@
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
   /* Run Coach v2 */
   .obdots{display:flex;gap:5px;margin-bottom:14px}.obdots span{flex:1;height:3px;border-radius:2px;background:var(--border)}.obdots span.on{background:var(--gold)}
+  .obprog{margin-bottom:16px}.obprog-l{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+  .obbar{height:4px;border-radius:2px;background:var(--border);overflow:hidden}.obbar i{display:block;height:100%;background:var(--gold);transform-origin:left;transition:transform .3s ease}
+  .obopt{min-height:56px;padding:16px!important;margin-bottom:10px!important;transition:transform .12s ease,border-color .15s ease}
+  .obopt:active{transform:scale(.98)}.obopt b{font-size:16px!important}.obopt small{font-size:13px!important}
+  .obday{min-height:52px}
+  .obstep.in-fwd{animation:obInF .25s ease}.obstep.in-back{animation:obInB .25s ease}
+  @keyframes obInF{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+  @keyframes obInB{from{opacity:0;transform:translateX(-24px)}to{opacity:1;transform:none}}
+  ::view-transition-old(root),::view-transition-new(root){animation-duration:.22s}
+  .obbuild{text-align:center;padding:40px 0 30px}.obspin{width:36px;height:36px;margin:0 auto 16px;border-radius:50%;border:3px solid var(--border);border-top-color:var(--gold);animation:obspin .8s linear infinite}
+  @keyframes obspin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.obstep{animation:none!important}.obspin{animation-duration:2s}}
   .obq{font-size:19px;font-weight:700;margin-bottom:4px;text-wrap:balance}.obsub{font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.4}
   .obopt{display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:12px 14px;margin-bottom:8px;color:var(--text);font:inherit;cursor:pointer}
   .obopt b{display:block;font-size:14px}.obopt small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
@@ -888,6 +900,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=48"></script>
+<script src="app.js?v=49"></script>
 </body>
 </html>

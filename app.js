@@ -1084,6 +1084,12 @@ function spm(v){ return 1609.34/v*60; } // sec per mile
 function predictSec(vdot,meters){ var lo=meters/500*60, hi=meters/40*60;
   for(var i=0;i<60;i++){ var mid=(lo+hi)/2; if(vdotFrom(meters,mid)>vdot) lo=mid; else hi=mid; } return (lo+hi)/2; }
 var DIST_M={"5K":5000,"10K":10000,"10 mi":16093.4,"Half":21097.5,"Marathon":42195,"1 mi":1609.34};
+/* race distance in miles from a free-text dist ("26.2 mi", "Marathon", "Half", "5K") */
+function distMi(d){ d=String(d||""); if(/half/i.test(d)) return 13.1; if(/marathon/i.test(d)) return 26.2;
+  var m=d.match(/([\d.]+)\s*(mi|k)/i); if(!m) return 3.1; return m[2].toLowerCase()==="k"?Math.round(+m[1]*0.621*10)/10:+m[1]; }
+function goalRaceObj(){ var p=db.runProfile||{}, all=racesAll(); return all.filter(function(r){ return p.goalRace&&r.name===p.goalRace; })[0]||all.filter(function(r){ return r.goal&&!r.done; })[0]||null; }
+function goalMi(){ var g=goalRaceObj(); return g?distMi(g.dist):13.1; }
+function goalLabel(mi){ mi=mi||goalMi(); return mi>=26?"Marathon":mi>=13?"Half":mi>=9.9&&mi<=10.1?"10 mi":mi>=6?"10K":"5K"; }
 function hms(sec){ sec=Math.round(sec); var h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
   return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(s).padStart(2,"0"); }
 function parseHms(s){ var p=String(s||"").trim().split(":").map(Number); if(p.some(isNaN)||!p.length)return null;
@@ -1115,9 +1121,9 @@ function paceZones(vdot){
     R:[spm(velAt(vdot,1.05))-5,spm(velAt(vdot,1.05))+5]
   };
 }
-var ZONE_NAME={E:"Easy",L:"Long-run easy",HM:"Half pace",T:"Threshold",I:"Interval",R:"Repetition",G:"Goal half pace"};
+var ZONE_NAME={E:"Easy",L:"Long-run easy",HM:"Half pace",T:"Threshold",I:"Interval",R:"Repetition",G:"Goal race pace"};
 function curZones(){ var f=runFitness(); var z=f?paceZones(f.vdot):null;
-  if(z&&db.runProfile&&db.runProfile.goalSec){ var g=db.runProfile.goalSec/13.1094; z.G=[g-4,g+4]; }
+  if(z&&db.runProfile&&db.runProfile.goalSec){ var g=db.runProfile.goalSec/goalMi(); z.G=[g-4,g+4]; }
   return z; }
 function zoneTxt(code,z){ z=z||curZones(); if(!z||!z[code]) return ""; return mmss(z[code][0])+"–"+mmss(z[code][1])+"/mi"; }
 
@@ -1130,7 +1136,7 @@ function wkSteps(kind,lvl){
     tempo:   {name:"Tempo run", type:"tempo", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:1,min:[15,20,22,25][lvl],z:"T"},{k:"cd",mi:1,z:"E"}]},
     k800:    {name:"800s", type:"interval", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:[4,5,6,6][lvl],dist:800,z:"I",rest:"2 min jog"},{k:"cd",mi:1,z:"E"}]},
     k1000:   {name:"1K repeats", type:"interval", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:[3,4,5,5][lvl],dist:1000,z:"I",rest:"2:30 jog"},{k:"cd",mi:1,z:"E"}]},
-    hmpace:  {name:"Half-pace miles", type:"tempo", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:[2,2,3,2][lvl],dist:[1609,2414,2414,4828][lvl],z:"G",rest:"3 min jog"},{k:"cd",mi:1,z:"E"}]},
+    hmpace:  {name:"Goal-pace miles", type:"tempo", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:[2,2,3,2][lvl],dist:[1609,2414,2414,4828][lvl],z:"G",rest:"3 min jog"},{k:"cd",mi:1,z:"E"}]},
     sharpen: {name:"Sharpener", type:"interval", steps:[{k:"wu",mi:1,z:"E"},{k:"rep",n:4,min:2,z:"T",rest:"2 min jog"},{k:"strides",n:4},{k:"cd",mi:0.5,z:"E"}]},
     strides: {name:"Easy + strides", type:"easy", steps:[{k:"easy",mi:0,z:"E"},{k:"strides",n:6}]}
   };
@@ -1177,18 +1183,23 @@ function genRunPlan(prof){
   var today=iso(TODAY), goal=racesAll().filter(function(r){ return r.name===prof.goalRace; })[0]||racesAll().filter(function(r){ return r.goal; })[0];
   if(!goal) return [];
   var races={}; racesAll().forEach(function(r){ if(!r.done&&r.d>=today&&r.d<=goal.d) races[r.d]=r; });
-  var raceMi=function(r){ var m=String(r.dist||"").match(/([\d.]+)\s*(mi|k)/i); if(!m) return 3.1; return m[2].toLowerCase()==="k"?Math.round(+m[1]*0.621*10)/10:+m[1]; };
+  var raceMi=function(r){ return distMi(r.dist); };
+  var gMi=raceMi(goal), isM=gMi>=20;
   var days=(prof.days||[2,4,6,0]).slice(), longDow=prof.longDay!=null?prof.longDay:6, qDow=prof.qualityDay!=null?prof.qualityDay:4;
-  var ramp=prof.push?1.12:1.08, peakLong=prof.peakLong||12;
+  if(qDow===longDow){ qDow=days.filter(function(d){ return d!==longDow; })[0]; if(qDow==null) qDow=-1; }
+  var ramp=prof.push?1.12:1.08, peakLong=prof.peakLong||(isM?20:gMi>=13?12:Math.max(6,Math.round(gMi*1.2)));
   var ws=iso(weekStartMon(TODAY)), nWeeks=Math.ceil((daysUntil(goal.d)+((TODAY.getDay()+6)%7)+1)/7);
   var vol=Math.max(8,prof.weeklyMi||12), longMi=Math.max(4,prof.longMi||5);
   var plan=[], qCycle=["cruise","k800","tempo","k1000","hmpace"], qi=0;
   for(var w=0; w<nWeeks; w++){
     var wStart=addDays(ws,w*7), wEnd=addDays(wStart,6), toGoal=nWeeks-1-w;
     var cut=(w>0&&w%4===3&&toGoal>4);
-    var phase=toGoal===0?"Race week":toGoal===1?"Taper":toGoal<=3?"Peak":null;
-    var target=toGoal===0?vol*0.45:toGoal===1?vol*0.7:cut?vol*0.8:vol;
-    var lng=toGoal===0?0:toGoal===1?Math.min(7,longMi):cut?Math.max(4,longMi-2):longMi;
+    var tapW=isM?2:1; // marathon tapers 2 weeks
+    var phase=toGoal===0?"Race week":toGoal<=tapW?"Taper":toGoal<=tapW+2?"Peak":null;
+    var target=toGoal===0?vol*0.45:toGoal<=tapW?vol*(toGoal===1?0.6:0.8):cut?vol*0.8:vol;
+    var lng=toGoal===0?0:isM?(toGoal===1?Math.round(peakLong*0.6):toGoal===2?Math.round(peakLong*0.8):cut?Math.max(6,Math.round(longMi*0.7)):longMi)
+                     :(toGoal===1?Math.min(7,longMi):cut?Math.max(4,longMi-2):longMi);
+    if(isM&&lng) target=Math.max(target,lng*1.8); // long run ≈ 55% of the week, not 90%
     var lvl=Math.min(3,Math.floor(w/2));
     var wkRaces=Object.keys(races).filter(function(k){ return k>=wStart&&k<=wEnd; });
     var raceTotal=0; wkRaces.forEach(function(k){ raceTotal+=raceMi(races[k]); });
@@ -1207,7 +1218,10 @@ function genRunPlan(prof){
       var near=rks.some(function(rk){ var g=gapDays(s.d,rk); return g>=2&&g<=3; });
       if(before){ s.type="shake"; s.mi=2; s.note="shakeout, race tomorrow"; s.steps=[{k:"easy",mi:1.7,z:"E"},{k:"strides",n:4}]; }
       else if(after){ s.type="easy"; s.mi=bigRace?2.5:3; s.note="recovery jog, very easy"; }
-      else if(s.dow===longDow&&!bigRace&&lng){ s.type="long"; s.mi=lng; s.note=(toGoal<=3&&toGoal>=2&&lng>=9)?"last 2 mi at goal half pace":""; if(s.note) s.steps=[{k:"easy",mi:lng-2,z:"L"},{k:"rep",n:1,dist:3218,z:"G"}]; }
+      else if(s.dow===longDow&&!bigRace&&lng){ s.type="long"; s.mi=lng; var gpm=(toGoal<=tapW+2&&toGoal>=2&&lng>=9)?(isM?Math.min(8,Math.round(lng*0.4)):2):0;
+        if(isM&&lng>=18&&!gpm) s.note="easy, practice race-day fueling (gel every 45 min)";
+        else s.note=gpm?"last "+gpm+" mi at goal "+goalLabel(gMi).toLowerCase()+" pace":(isM&&lng>=12?"easy, fuel every 45 min":"");
+        if(gpm) s.steps=[{k:"easy",mi:lng-gpm,z:"L"},{k:"rep",n:1,dist:Math.round(gpm*1609.34),z:"G"}]; }
       else if(s.dow===qDow&&!near&&toGoal>0){ var kind=toGoal===1?"sharpen":qCycle[qi++%qCycle.length]; var wk=wkSteps(kind,lvl); s.type=wk.type; s.note=wk.name; s.steps=wk.steps; }
       else if(s.dow===qDow&&near){ var st=wkSteps("strides",0); s.type="easy"; s.note="easy + strides, race this week"; s.steps=st.steps; }
       else { s.type="easy"; }
@@ -1221,7 +1235,7 @@ function genRunPlan(prof){
     easySlots.forEach(function(s){ s.mi=r05(Math.min(Math.max(each,3),Math.max(3,lng*0.6))); if(s.steps){ s.steps=[{k:"easy",mi:s.mi-0.3,z:"E"},{k:"strides",n:6}]; } });
     slots.forEach(function(s){ delete s.dow; plan.push(s); });
     wkRaces.forEach(function(k){ var m=raceMi(races[k]); if(m>=9) longMi=Math.max(longMi,m-1); });
-    if(!cut&&toGoal>1){ vol=vol*ramp; longMi=Math.min(peakLong,longMi+(prof.push?1.5:1)); }
+    if(!cut&&toGoal>tapW){ vol=vol*ramp; longMi=Math.min(peakLong,longMi+(isM?2:(prof.push?1.5:1))); }
     else if(cut){ /* hold after cutback */ }
   }
   return plan;
@@ -1270,7 +1284,7 @@ function obRef(){
 }
 function obRender(){
   var b=document.getElementById("fmBody"), S=OB.step, total=6, h="";
-  var dots='<div class="obdots">'+Array.apply(null,{length:total}).map(function(_,i){ return '<span class="'+(i<=S?"on":"")+'"></span>'; }).join("")+'</div>';
+  var dots='<div class="obprog"><div class="obprog-l"><span>Step '+(S+1)+' of '+total+'</span></div><div class="obbar"><i style="transform:scaleX('+((S+1)/total)+')"></i></div></div>';
   var races=racesAll().filter(function(r){ return !r.done&&r.d>=iso(TODAY); });
   if(S===0){
     h='<div class="obq">What are you training for?</div><div class="obsub">Your other races get raced hard and built into the plan.</div>'+
@@ -1285,7 +1299,7 @@ function obRender(){
       (OB.sd.best?'<button class="obopt'+(OB.refMode==="strava"?" on":"")+'" data-rm="strava"><b>Use my best recent Strava run</b><small>'+OB.sd.best.a.mi.toFixed(2)+' mi in '+hms(OB.sd.best.a.min*60)+' · '+niceDate(OB.sd.best.a.date)+'</small></button>':'')+
       '<button class="obopt'+(OB.refMode==="manual"?" on":"")+'" data-rm="manual"><b>Enter a recent race or time trial</b><small>Last 6 weeks, run hard</small></button>'+
       (OB.refMode==="manual"?'<div class="amtrow" style="margin-top:10px"><select id="obRD" style="flex:1">'+Object.keys(DIST_M).map(function(d){ return '<option'+(OB.refDist===d?" selected":"")+'>'+d+'</option>'; }).join("")+'</select><input id="obRT" class="obin" style="flex:1;margin:0" value="'+esc(OB.refTime)+'" placeholder="mm:ss"></div>':'');
-    var r=obRef(); if(r){ var v=vdotFrom(r.m,r.sec); h+='<div class="obpred">Predicts: 5K <b>'+hms(predictSec(v,5000))+'</b> · 10 mi <b>'+hms(predictSec(v,16093.4))+'</b> · Half <b>'+hms(predictSec(v,21097.5))+'</b></div>'; }
+    var r=obRef(); if(r){ var v=vdotFrom(r.m,r.sec); h+='<div class="obpred">Predicts: 5K <b>'+hms(predictSec(v,5000))+'</b> · 10 mi <b>'+hms(predictSec(v,16093.4))+'</b> · Half <b>'+hms(predictSec(v,21097.5))+'</b> · Marathon <b>'+hms(predictSec(v,42195))+'</b></div>'; }
   } else if(S===3){
     h='<div class="obq">Which days can you run?</div><div class="obsub">Pick 4. Monday is leg day, so it\'s off by default.</div><div class="obdays">'+
       [1,2,3,4,5,6,0].map(function(d){ return '<button class="obday'+(OB.days.indexOf(d)>=0?" on":"")+'" data-day="'+d+'">'+DOW_N[d]+(d===1?'<small>legs</small>':d===3?'<small>soccer</small>':'')+'</button>'; }).join("")+'</div>'+
@@ -1300,16 +1314,22 @@ function obRender(){
       '<button class="obopt'+(OB.push?" on":"")+'" data-push="1"><b>Push it</b><small>About 12% more each week. More gains, more risk.</small></button>';
   } else {
     var ref=obRef(), v2=ref?vdotFrom(ref.m,ref.sec):null, z=paceZones(v2), gs=OB.goalMode==="time"?parseHms(OB.goalTime):null;
-    if(z&&gs){ var g=gs/13.1094; z.G=[g-4,g+4]; }
+    var obMi=(function(){ var r=racesAll().filter(function(x){ return x.name===OB.goalRace; })[0]; return r?distMi(r.dist):13.1; })(), obL=goalLabel(obMi);
+    if(z&&gs){ var g=gs/obMi; z.G=[g-4,g+4]; }
     h='<div class="obq">Your paces</div><div class="obsub">From '+esc(ref?ref.label:"—")+'. Race results update these automatically.</div><div class="obpaces">'+
       ["E","L","T","I"].concat(gs?["G"]:["HM"]).map(function(c){ return '<div><span>'+ZONE_NAME[c]+'</span><b class="num">'+zoneTxt(c,z)+'</b></div>'; }).join("")+'</div>'+
-      '<div class="obpred">Half prediction today: <b>'+(v2?hms(predictSec(v2,21097.5)):"—")+'</b>'+(gs?' · goal <b>'+hms(gs)+'</b>':'')+'</div>'+
+      '<div class="obpred">'+obL+' prediction today: <b>'+(v2?hms(predictSec(v2,obMi*1609.34)):"—")+'</b>'+(gs?' · goal <b>'+hms(gs)+'</b>':'')+'</div>'+
       '<div class="obsub" style="margin-top:10px">'+OB.days.length+' runs a week: '+OB.days.slice().sort(function(a,b){ return ((a+6)%7)-((b+6)%7); }).map(function(d){ return DOW_N[d]+(d===OB.longDay?" (long)":d===OB.qualityDay?" (workout)":""); }).join(", ")+'.</div>';
   }
   var nav='<div class="amtrow" style="margin-top:16px">'+(S>0?'<button class="btn ghost" id="obBack" style="flex:1">Back</button>':'')+'<button class="btn" id="obNext" style="flex:2">'+(S===total-1?(db.runProfile?"Rebuild my plan":"Build my plan"):"Next")+'</button></div>';
-  b.innerHTML=dots+h+nav;
+  var dir=OB._last==null||S===OB._last?"":(S>OB._last?"fwd":"back"); OB._last=S;
+  var paint=function(){ b.innerHTML=dots+'<div class="obstep'+(dir?" in-"+dir:"")+'">'+h+'</div>'+nav; };
+  if(dir&&document.startViewTransition&&!matchMedia("(prefers-reduced-motion: reduce)").matches){ document.documentElement.dataset.obdir=dir; document.startViewTransition(paint); } else paint();
   function on(sel,fn){ Array.prototype.forEach.call(b.querySelectorAll(sel),function(el){ el.addEventListener("click",function(){ fn(el); obRender(); }); }); }
-  on("[data-goal]",function(el){ OB.goalRace=el.dataset.goal; });
+  function adv(){ if(OB.step<total-1){ setTimeout(function(){ OB.step++; obRender(); },160); } }
+  on("[data-goal]",function(el){ var r=racesAll().filter(function(x){ return x.name===el.dataset.goal; })[0], mi=r?distMi(r.dist):13.1;
+    if(OB.goalRace!==el.dataset.goal&&OB.goalMode==="time"&&!(db.runProfile&&db.runProfile.goalRace===el.dataset.goal)) OB.goalTime=mi>=26?"4:30:00":mi>=13?"2:15:00":OB.goalTime;
+    OB.goalRace=el.dataset.goal; adv(); });
   on("[data-gm]",function(el){ OB.goalMode=el.dataset.gm; });
   on("[data-rm]",function(el){ OB.refMode=el.dataset.rm; });
   on("[data-push]",function(el){ OB.push=el.dataset.push==="1"; });
@@ -1332,7 +1352,9 @@ function obRender(){
     var ref=obRef();
     db.runProfile={goalRace:OB.goalRace,goalSec:OB.goalMode==="time"?parseHms(OB.goalTime):null,ref:ref,days:OB.days.slice(),longDay:OB.longDay,qualityDay:OB.qualityDay,
       weeklyMi:OB.weeklyMi,longMi:OB.longMi,push:OB.push,created:iso(TODAY)};
-    closeModal("foodModal"); rebuildRunPlan();
+    var bb=document.getElementById("fmBody");
+    bb.innerHTML='<div class="obbuild"><div class="obspin"></div><div class="obq">Building your plan…</div><div class="obsub">'+esc(OB.goalRace)+' · '+OB.days.length+' runs a week</div></div>';
+    setTimeout(function(){ closeModal("foodModal"); rebuildRunPlan(); },900);
   });
 }
 
@@ -1355,11 +1377,11 @@ function workoutBlock(p){
 }
 function fitnessCard(){
   var f=runFitness(); if(!f) return "";
-  var prof=db.runProfile, half=predictSec(f.vdot,21097.5), gs=prof.goalSec;
+  var prof=db.runProfile, gm=goalMi(), gl=goalLabel(gm), half=predictSec(f.vdot,gm*1609.34), gs=prof.goalSec, gr=goalRaceObj();
   var gap=gs?Math.round((half-gs)/60):null;
-  return '<section class="panel fitcard"><div class="fc-top"><div><span class="eyebrow">Half prediction</span><div class="fc-big num">'+hms(half)+'</div></div>'+
+  return '<section class="panel fitcard"><div class="fc-top"><div><span class="eyebrow">'+gl+' prediction</span><div class="fc-big num">'+hms(half)+'</div></div>'+
     (gs?'<div style="text-align:right"><span class="eyebrow">Goal</span><div class="fc-big num" style="color:var(--muted)">'+hms(gs)+'</div></div>':'')+'</div>'+
-    '<div class="fc-sub">'+(gap==null?"Going for your absolute best.":gap<=0?"On track for your goal. 🔥":gap+" min to find before Thanksgiving.")+' Based on '+esc(f.label)+(f.fromRace?" (race)":"")+'.</div>'+
+    '<div class="fc-sub">'+(gap==null?"Going for your absolute best.":gap<=0?"On track for your goal. 🔥":gap+" min to find before "+(gr?esc(gr.name):"race day")+".")+' Based on '+esc(f.label)+(f.fromRace?" (race)":"")+'.</div>'+
     '<div class="obpaces small">'+["E","T","I",gs?"G":"HM"].map(function(c){ return '<div><span>'+ZONE_NAME[c]+'</span><b class="num">'+zoneTxt(c)+'</b></div>'; }).join("")+'</div>'+
     '<button class="btn ghost full" id="rebuildBtn" style="margin-top:10px">Rebuild my plan</button></section>';
 }
@@ -2244,7 +2266,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=48; // bump this + version.json + ?v= on every release
+var APPVER=49; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
