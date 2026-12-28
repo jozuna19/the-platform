@@ -6,7 +6,31 @@ export const CFGKEY = "platform.cfg";
 export const BASEKEY = "platform.v2.base";
 
 export interface Config { url?: string; tok?: string }
-export type SyncStatus = "" | "sync" | "ok" | "off";
+/* "" sync not set up · sync in flight · ok in sync · off failed (offline or server), retrying · auth token rejected */
+export type SyncStatus = "" | "sync" | "ok" | "off" | "auth";
+export type ApiError = "offline" | "auth" | "server" | "timeout" | "network";
+export const REV_HEADER = "X-State-Rev";
+export const API_TIMEOUT_MS = 60000; // a hung /ai/* call must never leave the coach "thinking" forever
+export const SYNC_TIMEOUT_MS = 20000;
+export const RETRY_BASE_MS = 2000;
+export const RETRY_MAX_MS = 5 * 60000;
+const MAX_CONFLICT_RETRIES = 3;
+
+/* what Settings and the header say about sync; never "in sync" unless the last sync succeeded */
+export function syncText(status: SyncStatus, error: string | null): string {
+  switch (status) {
+    case "": return "Cloud sync is off.";
+    case "sync": return "Syncing…";
+    case "ok": return "Connected. Your data is in sync.";
+    case "auth": return "Sync token rejected. Check the token and connect again.";
+    default: return "Sync failed" + (error ? " (" + error + ")" : "") + ". Your data is safe on this device and sync retries automatically.";
+  }
+}
+export const retryDelay = (attempt: number) => Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt);
+
+class SyncFailure extends Error {
+  constructor(public kind: "auth" | "server" | "network", message: string) { super(message); }
+}
 export interface KeyValue { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 export interface StoreEnv {
   storage: KeyValue;
@@ -34,6 +58,11 @@ export function createStore(env: StoreEnv) {
   let health: Health = {};
   let strava: Strava = { acts: [], fetchedAt: 0, connected: null, athlete: null };
   let syncTimer: unknown = null;
+  let retryTimer: unknown = null;
+  let retries = 0;
+  let syncError: string | null = null;
+  let storageError: string | null = null;
+  let lastApiError: ApiError | null = null;
   let chain: Promise<void> = Promise.resolve();
   let rev = 0;
   const listeners = new Set<() => void>();
@@ -51,15 +80,43 @@ export function createStore(env: StoreEnv) {
   const connected = () => !!(cfg.url && cfg.tok);
   const auth = () => ({ Authorization: "Bearer " + cfg.tok });
 
+  function setStorageError(next: string | null) {
+    if (storageError === next) return;
+    storageError = next;
+    emit();
+  }
+  /* Writes the document to this device. A full or blocked storage is reported, never swallowed:
+   * the data is still in memory and in the cloud copy, but it would not survive a reload. */
   function localSave() {
     const json = JSON.stringify(db);
-    try { storage.setItem(KEY, json); }
-    catch { try { storage.removeItem(BASEKEY); storage.setItem(KEY, json); } catch { /* storage full */ } } // the data beats the base copy
+    try { storage.setItem(KEY, json); setStorageError(null); return; } catch { /* try again without the base copy */ }
+    try {
+      storage.removeItem(BASEKEY); // the data beats the base copy
+      storage.setItem(KEY, json);
+      setStorageError(null);
+    } catch (e) {
+      env.onError?.(e);
+      setStorageError("This device's storage is full, so new logs may not survive a reload." + (connected() ? " They are still synced to the cloud." : " Export a backup now."));
+    }
   }
   function setBase(url: string, doc: Doc) {
     base = { url, doc };
     try { storage.setItem(BASEKEY, JSON.stringify(base)); }
     catch { try { storage.removeItem(BASEKEY); } catch { /* ignore */ } }
+  }
+  /* after merging a cloud copy, that copy is what this device last saw; a stale (older) read never moves it back */
+  function advanceBase(url: string, remote: unknown) {
+    const doc = Sync.normalize(clone(remote));
+    const known = base && base.url === url ? base.doc : null;
+    if (!known || doc.meta.updated >= (known.meta?.updated || 0)) setBase(url, doc);
+  }
+  /* fetch that gives up after `ms`, so nothing waits on a hung request forever */
+  async function timedFetch(url: string, init: RequestInit, ms: number): Promise<Response> {
+    const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = abort && env.setTimeout(() => abort.abort(), ms);
+    try { return await env.fetch(url, { ...init, signal: abort?.signal }); }
+    catch (e) { throw abort?.signal.aborted ? new SyncFailure("network", "timed out") : e; }
+    finally { if (timer) env.clearTimeout(timer); }
   }
   function queueSync() {
     if (!connected()) { setStatus(""); return; }
@@ -86,33 +143,73 @@ export function createStore(env: StoreEnv) {
     emit();
   }
 
+  function clearRetry() {
+    if (retryTimer) env.clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  /* offline or a server error: try again later, waiting twice as long each time */
+  function scheduleRetry() {
+    clearRetry();
+    retryTimer = env.setTimeout(() => { retryTimer = null; void syncNow(); }, retryDelay(retries++));
+  }
+
   async function syncOnce() {
     if (!connected()) return;
-    const url = root(), headers = auth();
+    const mine = cfg, url = root(), headers = auth();
+    const current = () => cfg === mine; // Settings may connect elsewhere while this request is out
     const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timeout = abort && env.setTimeout(() => abort.abort(), 20000); // a hung request must not block later syncs
+    const timeout = abort && env.setTimeout(() => abort.abort(), SYNC_TIMEOUT_MS); // a hung request must not block later syncs
     const signal = abort?.signal;
+    const failed = (res: Response) =>
+      new SyncFailure(res.status === 401 || res.status === 403 ? "auth" : "server", res.status === 401 || res.status === 403 ? "token rejected" : "server error " + res.status);
+    const pull = async () => {
+      const res = await env.fetch(url + "/state", { headers, cache: "no-store", signal });
+      if (!res.ok) throw failed(res);
+      const remote = await res.json();
+      if (!Sync.isDoc(remote)) throw new SyncFailure("server", "not a state document");
+      return { remote, rev: res.headers?.get?.(REV_HEADER) ?? null };
+    };
     setStatus("sync");
     try {
-      const res = await env.fetch(url + "/state", { headers, cache: "no-store", signal });
-      if (!res.ok) throw new Error(String(res.status));
-      const remote = await res.json();
-      if (!Sync.isDoc(remote)) throw new Error("not a state document");
-      if (url !== root()) return; // settings changed mid-request
-      const out = Sync.reconcile(base && base.url === url ? base.doc : null, db, remote, boot);
-      adopt(out.doc);
-      synced = true;
-      if (!out.push) {
-        setBase(url, Sync.normalize(remote));
-      } else {
+      let { remote, rev: cloudRev } = await pull();
+      for (let attempt = 0; ; attempt++) {
+        if (!current()) return; // the new settings run their own sync
+        const out = Sync.reconcile(base && base.url === url ? base.doc : null, db, remote, boot);
+        adopt(out.doc);
+        synced = true;
+        if (!out.push) { setBase(url, Sync.normalize(remote)); break; }
         const body = JSON.stringify(out.doc);
-        const put = await env.fetch(url + "/state", { method: "PUT", headers: { ...headers, "Content-Type": "application/json" }, body, signal });
-        if (!put.ok) throw new Error(String(put.status));
+        const put = await env.fetch(url + "/state", {
+          method: "PUT", body, signal,
+          headers: { ...headers, "Content-Type": "application/json", ...(cloudRev != null ? { [REV_HEADER]: cloudRev } : {}) },
+        });
+        if (put.status === 409 && attempt < MAX_CONFLICT_RETRIES) {
+          // another device saved since this read: merge with what it saved, then try again.
+          // `remote` is now part of this device's copy, so it becomes the base of the next merge: otherwise
+          // its values would look like local edits and could undo what the other device saved after it.
+          advanceBase(url, remote);
+          const j = await put.json().catch(() => null);
+          if (j && Sync.isDoc(j.state) && j.rev != null) { remote = j.state; cloudRev = String(j.rev); }
+          else ({ remote, rev: cloudRev } = await pull());
+          continue;
+        }
+        if (!put.ok) throw failed(put);
         setBase(url, JSON.parse(body));
+        break;
       }
+      if (!current()) return;
+      retries = 0;
+      clearRetry();
+      syncError = null;
       setStatus("ok");
-    } catch {
+    } catch (e) {
+      if (!current()) return;
+      const kind = e instanceof SyncFailure ? e.kind : "network";
+      syncError = e instanceof SyncFailure ? e.message : abort?.signal.aborted ? "timed out" : "offline";
+      if (kind === "auth") { clearRetry(); setStatus("auth"); return; } // retrying a rejected token is pointless
       setStatus("off"); // nothing is lost: the next sync merges again
+      scheduleRetry();
+      emit();
     } finally {
       env.clearTimeout(timeout);
     }
@@ -139,6 +236,12 @@ export function createStore(env: StoreEnv) {
     get strava() { return strava; },
     get status() { return status; },
     get synced() { return synced; },
+    /* why the last sync failed, or null */
+    get syncError() { return syncError; },
+    /* set while this device cannot save locally (storage full or blocked) */
+    get storageError() { return storageError; },
+    /* why the last api() call returned null */
+    get lastApiError() { return lastApiError; },
     get rev() { return rev; },
     connected,
     subscribe(fn: () => void) { listeners.add(fn); return () => void listeners.delete(fn); },
@@ -163,42 +266,67 @@ export function createStore(env: StoreEnv) {
     pullHealth,
     setStrava(next: Strava) { strava = next; emit(); },
 
-    /* POST (or GET) to the backend; resolves to null on any failure */
-    async api<T = any>(path: string, body?: unknown, method = "POST"): Promise<T | null> {
-      if (!connected()) return null;
+    /* POST (or GET) to the backend; resolves to null on any failure (lastApiError says which).
+     * Times out so a hung request can't leave a caller waiting forever. */
+    async api<T = any>(path: string, body?: unknown, method = "POST", opts: { timeoutMs?: number } = {}): Promise<T | null> {
+      lastApiError = null;
+      if (!connected()) { lastApiError = "offline"; return null; }
+      const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = abort && env.setTimeout(() => abort.abort(), opts.timeoutMs ?? API_TIMEOUT_MS);
       try {
         const res = await env.fetch(root() + path, {
           method,
           headers: { ...auth(), "Content-Type": "application/json" },
           body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+          signal: abort?.signal,
         });
-        return res.ok ? await res.json() : null;
-      } catch { return null; }
+        if (res.status === 401 || res.status === 403) { lastApiError = "auth"; syncError = "token rejected"; setStatus("auth"); return null; }
+        if (!res.ok) { lastApiError = "server"; return null; }
+        return await res.json();
+      } catch {
+        lastApiError = abort?.signal.aborted ? "timeout" : "network";
+        return null;
+      } finally {
+        if (timer) env.clearTimeout(timer);
+      }
     },
-    fetchRaw(path: string, init: RequestInit = {}) {
-      return env.fetch(root() + path, { ...init, headers: { ...auth(), "Content-Type": "application/json" } });
+    fetchRaw(path: string, init: RequestInit = {}, timeoutMs = API_TIMEOUT_MS) {
+      const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = abort && env.setTimeout(() => abort.abort(), timeoutMs);
+      return env.fetch(root() + path, { ...init, signal: abort?.signal, headers: { ...auth(), "Content-Type": "application/json" } })
+        .finally(() => { if (timer) env.clearTimeout(timer); });
     },
 
-    async connect(url: string, tok: string): Promise<"ok" | "token" | "unreachable"> {
-      cfg = { url: url.trim(), tok: tok.trim() };
-      try { storage.setItem(CFGKEY, JSON.stringify(cfg)); } catch { /* ignore */ }
+    /* "ok" only once the first sync has actually succeeded */
+    async connect(url: string, tok: string): Promise<"ok" | "token" | "unreachable" | "failed"> {
+      const next: Config = { url: url.trim(), tok: tok.trim() };
+      cfg = next;
+      try { storage.setItem(CFGKEY, JSON.stringify(cfg)); } catch (e) { env.onError?.(e); }
+      clearRetry();
+      retries = 0;
+      if (!connected()) { syncError = null; setStatus(""); return "unreachable"; } // settings cleared: sync is off, not failing
       try {
-        const res = await env.fetch(root() + "/state", { headers: auth() });
-        if (res.status === 401) { setStatus("off"); return "token"; }
-        if (!res.ok) throw new Error(String(res.status));
-      } catch {
+        const res = await timedFetch(root() + "/state", { headers: auth(), cache: "no-store" }, SYNC_TIMEOUT_MS);
+        if (cfg !== next) return "failed";
+        if (res.status === 401 || res.status === 403) { syncError = "token rejected"; setStatus("auth"); return "token"; }
+        if (!res.ok) throw new SyncFailure("server", "server error " + res.status);
+      } catch (e) {
+        if (cfg !== next) return "failed";
+        syncError = e instanceof SyncFailure ? e.message : "couldn't reach the backend";
         setStatus("off");
+        scheduleRetry(); // the settings are saved, so keep trying in the background (offline, or the backend is down)
         return "unreachable";
       }
       synced = false;
       void pullHealth();
       await syncNow();
-      return "ok";
+      return status === "ok" ? "ok" : status === "auth" ? "token" : "failed";
     },
 
     /* Clears this device only. No tombstones: the cloud copy downloads again. */
     reset() {
       if (syncTimer) env.clearTimeout(syncTimer);
+      clearRetry();
       db = Sync.normalize({});
       boot = Sync.normalize({});
       base = null;
@@ -209,9 +337,14 @@ export function createStore(env: StoreEnv) {
     },
     /* Adds a backup to what is here; never removes. */
     importBackup(text: string): boolean {
-      const file = parse(text);
-      if (!Sync.isBackup(file)) return false;
-      db = Sync.importBackup(db, file);
+      try {
+        const file = parse(text);
+        if (!Sync.isBackup(file)) return false;
+        db = Sync.importBackup(db, file);
+      } catch (e) {
+        env.onError?.(e);
+        return false; // a malformed file must never break the document that is here
+      }
       localSave();
       queueSync();
       emit();

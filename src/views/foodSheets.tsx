@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { closeSheet, today, toast, useStore } from "../data/app";
 import { mdlite, weekStats } from "../domain/coach";
-import { addFoods, DEFAULT_TARGETS, scaleMacros, type Staple } from "../domain/food";
+import { addFoods, cleanTargets, createLatest, DEFAULT_TARGETS, scaleMacros, targetValue, type Staple } from "../domain/food";
 import type { Food, Macros, Targets } from "../data/types";
 import { Icon } from "../ui/icons";
 import { Sheet, Skeleton, Stat } from "../ui/kit";
@@ -158,7 +158,7 @@ export function TargetsSheet() {
           <p class="eyebrow">{day === "train" ? "Training day" : "Rest day"}</p>
           <div class="targets">
             {TARGET_KEYS.map(([k, label]) => (
-              <label key={k}><input class="mono" type="number" min="0" inputMode="numeric" value={f[day][k]} onInput={(e) => setF({ ...f, [day]: { ...f[day], [k]: parseFloat(value(e)) || 0 } })} /><span>{label}</span></label>
+              <label key={k}><input class="mono" type="number" min="0" step="1" inputMode="numeric" value={f[day][k]} onInput={(e) => setF({ ...f, [day]: { ...f[day], [k]: targetValue(value(e)) } })} /><span>{label}</span></label>
             ))}
           </div>
         </div>
@@ -166,7 +166,13 @@ export function TargetsSheet() {
       <p class="muted small">Recalibrate at week 3: losing more than 3 lb a week, add 200 kcal; less than 1 lb, cut 200. Protein is non-negotiable.</p>
       <div class="row gap">
         <button class="btn ghost" onClick={() => { store.update((db) => { db.settings.targets = null; }); closeSheet(); toast("Reset to defaults"); }}>Reset</button>
-        <button class="btn grow2" onClick={() => { store.update((db) => { db.settings.targets = f; }); closeSheet(); toast("Targets saved"); }}>Save</button>
+        <button class="btn grow2" onClick={() => {
+          const next = { train: cleanTargets(f.train), rest: cleanTargets(f.rest) }; // never negative
+          if (!next.train.cal || !next.rest.cal) return toast("Calorie targets must be more than 0");
+          store.update((db) => { db.settings.targets = next; });
+          closeSheet();
+          toast("Targets saved");
+        }}>Save</button>
       </div>
     </Sheet>
   );
@@ -176,24 +182,36 @@ export function RecipeSheet() {
   const store = useStore();
   const [f, setF] = useState({ name: "", servings: "1", text: "" });
   const [result, setResult] = useState<Macros | string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const latest = useMemo(createLatest, []);
+  useEffect(() => latest.cancel, []);
+  /* editing the ingredients or servings makes the last result stale: it must be recalculated */
+  const edit = (next: Partial<typeof f>) => {
+    setF({ ...f, ...next });
+    if ("text" in next || "servings" in next) { latest.cancel(); setResult(null); setBusy(false); }
+  };
   const calculate = async () => {
     if (!f.text.trim()) return setResult("Add some ingredients first.");
     if (!store.connected()) return setResult("Connect cloud sync first.");
+    const token = latest.start(), asked = { ...f };
+    setBusy(true);
     setResult("Calculating…");
-    const j = await store.api<{ items?: any[] }>("/ai/parse", { text: f.text.trim() });
-    if (!j?.items?.length) return setResult(j ? "Couldn't read the ingredients. Try rephrasing." : "Lookup failed. Try again.");
-    const n = Math.max(1, parseInt(f.servings, 10) || 1);
+    const j = await store.api<{ items?: any[] }>("/ai/parse", { text: asked.text.trim() });
+    if (!latest.isCurrent(token)) return; // a newer calculation, or an edit, superseded this one
+    setBusy(false);
+    if (!j?.items?.length) return setResult(j ? "Couldn't read the ingredients. Try rephrasing." : store.lastApiError === "timeout" ? "The lookup timed out. Try again." : "Lookup failed. Try again.");
+    const n = Math.max(1, parseInt(asked.servings, 10) || 1);
     const sum = j.items.map(toMacros).reduce((a, x) => ({ cal: a.cal + x.cal, protein: a.protein + x.protein, carbs: a.carbs + x.carbs, fat: a.fat + x.fat, fiber: a.fiber + x.fiber }));
     setResult({ cal: sum.cal / n, protein: sum.protein / n, carbs: sum.carbs / n, fat: sum.fat / n, fiber: sum.fiber / n });
   };
   return (
     <Sheet title="New recipe">
       <div class="row gap">
-        <input class="grow2" aria-label="Recipe name" placeholder="Recipe name" value={f.name} onInput={(e) => setF({ ...f, name: value(e) })} />
-        <label class="field servings"><span class="eyebrow">Servings</span><input type="number" min="1" value={f.servings} onInput={(e) => setF({ ...f, servings: value(e) })} /></label>
+        <input class="grow2" aria-label="Recipe name" placeholder="Recipe name" value={f.name} onInput={(e) => edit({ name: value(e) })} />
+        <label class="field servings"><span class="eyebrow">Servings</span><input type="number" min="1" value={f.servings} onInput={(e) => edit({ servings: value(e) })} /></label>
       </div>
-      <textarea rows={5} aria-label="Ingredients" placeholder="Ingredients with amounts, e.g. 2 lb 93/7 beef, 1 can black beans, 1 cup rice" value={f.text} onInput={(e) => setF({ ...f, text: value(e) })} />
-      <button class="btn ghost full" onClick={() => void calculate()}>Calculate macros</button>
+      <textarea rows={5} aria-label="Ingredients" placeholder="Ingredients with amounts, e.g. 2 lb 93/7 beef, 1 can black beans, 1 cup rice" value={f.text} onInput={(e) => edit({ text: value(e) })} />
+      <button class="btn ghost full" disabled={busy} onClick={() => void calculate()}>{busy ? "Calculating…" : "Calculate macros"}</button>
       {result && <p class="focus mono">{typeof result === "string" ? result : "Per serving: " + macroLine(result)}</p>}
       {result && typeof result !== "string" && (
         <button class="btn full" onClick={() => {

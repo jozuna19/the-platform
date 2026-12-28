@@ -13,28 +13,30 @@ export interface Targets { primary: Muscle[]; secondary: Muscle[] }
 
 const t = (primary: Muscle[], secondary: Muscle[] = []): Targets => ({ primary, secondary });
 
-/* first match wins */
+/* First match wins, so the specific patterns come first: "Rear Delt Fly" is a shoulder move before it is
+ * a fly, "Incline DB Curl" is a curl before it is incline work, and "Chest-Supported Row" is a row. */
 const RULES: [RegExp, Targets][] = [
   [/calf/, t(["calves"])],
   [/leg curl|ham(string)? curl|nordic/, t(["hamstrings"], ["calves"])],
   [/leg extension/, t(["quads"])],
   [/hip thrust|glute bridge/, t(["glutes"], ["hamstrings"])],
   [/rdl|romanian|stiff.?leg|good morning/, t(["hamstrings", "glutes"], ["lats", "core"])],
-  [/back extension/, t(["glutes", "hamstrings"], ["lats"])],
+  [/back extension|hyperextension/, t(["glutes", "hamstrings"], ["lats"])],
   [/deadlift/, t(["glutes", "hamstrings"], ["quads", "lats", "core"])],
-  [/squat|leg press|lunge/, t(["quads", "glutes"], ["hamstrings", "core"])],
+  [/squat|leg press|lunge|step.?up/, t(["quads", "glutes"], ["hamstrings", "core"])],
   [/plank|crunch|ab wheel|leg raise|russian|sit.?up|core/, t(["core"])],
-  [/incline/, t(["upperChest", "delts"], ["triceps"])],
-  [/fly/, t(["upperChest"], ["delts"])],
-  [/rear delt|lateral|side raise/, t(["delts"])],
-  [/face pull/, t(["delts", "lats"], ["biceps"])],
-  [/overhead tri|triceps|tricep|pushdown|skull/, t(["triceps"])],
+  [/rear delt|reverse fly|reverse pec/, t(["delts"], ["lats"])],
+  [/face pull/, t(["delts"], ["lats", "biceps"])],
+  [/lateral|side raise/, t(["delts"])],
+  [/overhead tri|triceps|tricep|pushdown|skull|kickback/, t(["triceps"])],
   [/curl/, t(["biceps"])],
+  [/upright row|shrug/, t(["delts", "lats"])],
+  [/row|pulldown|pull.?down|pull.?up|chin|pullover|lat /, t(["lats"], ["biceps", "delts"])],
   [/dip/, t(["triceps", "upperChest"], ["delts"])],
+  [/incline/, t(["upperChest", "delts"], ["triceps"])],
+  [/fly|pec deck|crossover/, t(["upperChest"], ["delts"])],
   [/bench|chest|push.?up/, t(["upperChest"], ["delts", "triceps"])],
   [/overhead press|arnold|shoulder press|military|ohp/, t(["delts"], ["triceps", "upperChest", "core"])],
-  [/upright row|shrug/, t(["delts", "lats"])],
-  [/row|pulldown|pull.?down|pull.?up|chin|pullover/, t(["lats"], ["biceps", "delts"])],
 ];
 
 export function musclesFor(exercise: string): Targets {

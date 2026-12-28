@@ -1,16 +1,17 @@
 import { useState } from "preact/hooks";
-import { connectStrava, openSheet, today, toast, useStore } from "../data/app";
+import { connectStrava, openSheet, today, toast, useStore, viewing } from "../data/app";
 import { addDays, dowOf, gapDays, mondayOf, niceDate } from "../domain/dates";
 import {
-  actType, allPlan, curZones, fmtMin, fmtPace, goalLabel, goalRace, distMi, hms, isRunAct, isTrainAct, manualPace, MARATHON_DAY, paceFor,
+  actType, allPlan, curZones, fmtMin, fmtPace, goalLabel, goalMi, goalRace, distMi, hms, isRunAct, isTrainAct, manualPace, MARATHON_DAY, paceFor,
   planDone, planFor, planLabel, planPhase, planShort, planSpan, planWeek, predictSec, runFitness, runsOn, shoeMiles, shoesOf, defaultShoeId,
-  editShoes, stepTxt, upcomingRaces, watchTxt, weekMiles, ZONE_NAME, zoneTxt, RUN_TYPE, splitRun, type Zones,
+  editShoes, setDefaultShoe, stepTxt, upcomingRaces, watchTxt, weekMiles, ZONE_NAME, zoneTxt, RUN_TYPE, splitRun, type Zones,
 } from "../domain/run";
 import { chosenKind, DAY_KINDS, plannedKind, SPLIT } from "../domain/training";
 import type { ManualRun, PlannedRun } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon } from "../ui/icons";
 import { Bar, Card, Skeleton } from "../ui/kit";
+import { WeekStrip } from "../ui/WeekStrip";
 import { DebriefText } from "./debrief";
 import { Insights } from "./Insights";
 import { CoachCardView, FeelCheckin, ReadinessCard } from "./shared";
@@ -19,7 +20,7 @@ const short = { weekday: "short", month: "numeric", day: "numeric" } as const;
 
 const ULTRA_TIPS = [
   ["Custom Workouts", "Workout app → Outdoor Run → ··· → Create Workout. Build the intervals from each run card here. The watch buzzes every split and tells you if you're too fast or too slow."],
-  ["Pacer", "Race day: Outdoor Run → ··· → Pacer. Enter the distance and goal time and it holds you to even pace. Use it for the Half."],
+  ["Pacer", "Race day: Outdoor Run → ··· → Pacer. Enter the distance and goal time and it holds you to even pace. Use it for the Atlanta Marathon."],
   ["Heart Rate Zones", "While running, turn the Digital Crown to the Zones view. Easy days should stay in Zone 2. If you're in Zone 4 on an easy day, slow down."],
   ["Vitals + Training Load", "Vitals shows overnight HRV, resting heart rate and sleep. Check it before workout days. Training Load (Fitness app) shows if this week is way above your normal."],
   ["Race Route", "For a loop you run a lot, Outdoor Run → Race Route races your last or best time on it. Good for a tune-up."],
@@ -71,8 +72,10 @@ function PlanProgress({ day }: { day: string }) {
   );
 }
 
+/* the run card for the selected day */
 function TodayRun({ day }: { day: string }) {
   const store = useStore();
+  const now = useAtom(today);
   const db = store.db, p = planFor(db, day), done = p ? planDone(store.strava, p) : null;
   const zones = curZones(db, store.strava, day);
   const kind = plannedKind(db, day), info = kind ? DAY_KINDS[kind] : null;
@@ -84,9 +87,9 @@ function TodayRun({ day }: { day: string }) {
     ? paceFor(p, zones) + (p.note && p.type !== "race" ? " · " + p.note : "")
     : info && !info.rest ? info.name + " day on the Train tab. Miles another day." : "Nothing on the run plan. Recover, or lift.";
   return (
-    <Card class="runcard" brackets title={"Today · " + niceDate(day, { weekday: "long", month: "short", day: "numeric" })}
+    <Card class="runcard" brackets title={(day === now ? "Today · " : "") + niceDate(day, { weekday: "long", month: "short", day: "numeric" })}
       right={p && <button class="link" onClick={() => openSheet("plan", { d: day })}>edit</button>}>
-      <h1 class="kind-name">{p ? planLabel(p) : open ? RUN_TYPE[open].n + (open === "long" ? "" : " run") : "No run today"}</h1>
+      <h1 class="kind-name">{p ? planLabel(p) : open ? RUN_TYPE[open].n + (open === "long" ? "" : " run") : day === now ? "No run today" : "No run"}</h1>
       <p class="muted small">{sub}</p>
       {p && <Workout p={p} zones={zones} />}
       {done ? (
@@ -96,8 +99,8 @@ function TodayRun({ day }: { day: string }) {
       ) : extra.length ? (
         <div class="runstat done"><Icon name="check" size={18} stroke={3} /><div><b>Bonus run</b> · <span class="mono">{extra[0].mi.toFixed(2)} mi @ {fmtPace(extra[0].paceSec)}</span><small>not on the plan · counted anyway</small></div></div>
       ) : null}
-      <CoachCardView />
-      <FeelCheckin />
+      {day === now && <CoachCardView />}
+      <FeelCheckin day={day} />
     </Card>
   );
 }
@@ -145,7 +148,7 @@ function Fitness({ day }: { day: string }) {
   const store = useStore();
   const db = store.db, f = runFitness(db, store.strava);
   if (!f || !db.runProfile) return null;
-  const goal = goalRace(db, day), mi = distMi(goal?.dist || "13.1 mi");
+  const goal = goalRace(db, day), mi = goalMi(db, day);
   const now = predictSec(f.vdot, mi * 1609.34), target = db.runProfile.goalSec;
   const gap = target ? Math.round((now - target) / 60) : null;
   const zones = curZones(db, store.strava, day);
@@ -256,13 +259,13 @@ function Shoes() {
             <Bar p={p} tone={p >= 0.8 ? "ember" : "cyan"} />
             {p >= 0.8 && <p class="warn small">Getting worn. Start breaking in a new pair.</p>}
             <div class="row gap small">
-              {!isDefault && <button class="link" onClick={() => editShoes(store, (_, d) => { d.settings.defaultShoe = s.id; })}>make default</button>}
+              {!isDefault && <button class="link" onClick={() => { editShoes(store, (_, d) => setDefaultShoe(d, s.id)); toast(s.name + " is the default for new runs"); }}>make default</button>}
               <button class="link" onClick={() => openSheet("shoe", { id: s.id })}>edit</button>
             </div>
           </div>
         );
       })}
-      <p class="muted small">New runs count toward your default pair. Change a run's shoe from its detail view.</p>
+      <p class="muted small">New runs count toward your default pair; past runs keep the pair they were run in. Change a run's shoe from its detail view.</p>
     </Card>
   );
 }
@@ -309,12 +312,13 @@ function FullPlan({ day }: { day: string }) {
 
 export function Run() {
   const store = useStore();
-  const day = useAtom(today);
+  const day = useAtom(viewing); // follows the day picked on any tab, like Train and Fuel
   const last = store.strava.acts.filter(isRunAct)[0];
   const onboarded = !!store.db.runProfile;
   return (
     <div class="view view-run">
       <div class="col">
+        <WeekStrip />
         <RaceStrip day={day} />
         <PlanProgress day={day} />
         <ReadinessCard />
@@ -325,7 +329,7 @@ export function Run() {
           </Card>
         )}
         <TodayRun day={day} />
-        <WeekPlan day={day} />
+        <WeekPlan key={day} day={day} />
         {store.strava.connected && last && (
           <Card title={"Rocky on your last run · " + last.mi.toFixed(1) + " mi " + niceDate(last.date, { weekday: "short" })}>
             <DebriefText id={last.id} />

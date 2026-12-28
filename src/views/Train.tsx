@@ -1,13 +1,14 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { goTab, openSheet, showFlash, startRest, toast, today, useStore, viewing } from "../data/app";
 import { niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
 import {
-  bestWeight, DAY_KINDS, KIND_ORDER, lastSessionOf, lastSets, liftKey, logSet, parseScheme, plannedKind, prefill, removeExercise,
-  repeatLast, sessionFor, setKind, setsOn, setsSummary, suggestions, toggleCardio, toggleFinished, addExercise, undoSet,
+  bestWeight, DAY_KINDS, deleteLift, DOUBLE_TAP_MS, editSet, KIND_ORDER, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
+  parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
+  addExercise, undoSet,
 } from "../domain/training";
-import type { Exercise } from "../data/types";
+import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { BodyModel } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
@@ -20,7 +21,15 @@ export function KindGrid({ day, current, onPick }: { day: string; current: strin
   return (
     <div class="kinds">
       {KIND_ORDER.map((k) => (
-        <button key={k} class="kind" aria-pressed={current === k} onClick={() => { setKind(store, day, k); toast(DAY_KINDS[k].name + " day"); onPick?.(); }}>
+        <button key={k} class="kind" aria-pressed={current === k} onClick={() => {
+          if (k !== current) {
+            const logged = loggedOn(store.db, day);
+            if (logged && !confirm("Switch to " + DAY_KINDS[k].name + "? The " + logged + " set" + (logged === 1 ? "" : "s") + " you logged stay; the exercises you haven't started are replaced.")) return;
+          }
+          setKind(store, day, k);
+          toast(DAY_KINDS[k].name + " day");
+          onPick?.();
+        }}>
           <b>{DAY_KINDS[k].name}</b>
           <small>{DAY_KINDS[k].tag}</small>
         </button>
@@ -29,13 +38,18 @@ export function KindGrid({ day, current, onPick }: { day: string; current: strin
   );
 }
 
+/* the same logged set, even after a sync redrew the list */
+const sameSet = (a: Lift, b: Lift) => (a.id && b.id ? a.id === b.id : a.d === b.d && a.lift === b.lift && a.ts === b.ts && a.wt === b.wt && a.reps === b.reps);
+
 function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: string; selected: boolean; onSelect: () => void }) {
   const store = useStore();
   const [draft, setDraft] = useState<{ wt?: number; reps?: number }>({});
   const [locked, setLocked] = useState(0);
+  const [editing, setEditing] = useState<{ rec: Lift; wt: string; reps: string } | null>(null);
+  const lastTap = useRef(0);
   const db = store.db;
   const scheme = parseScheme(ex.scheme);
-  const records = setsOn(db, ex.name, day);
+  const records = loggedSets(db, day, ex);
   const complete = ex.done >= ex.target && ex.target > 0;
   const next = prefill(db, ex, day, ex.done);
   const wt = draft.wt ?? next.wt, reps = draft.reps ?? next.reps;
@@ -45,7 +59,11 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
   const load = (w: number) => (w ? w + " lb" : "BW");
 
   const log = () => {
-    const { pr } = logSet(store, day, ex.name, wt, reps);
+    const now = Date.now();
+    if (now - lastTap.current < DOUBLE_TAP_MS) return; // a double tap logs one set
+    lastTap.current = now;
+    const { pr, ignored } = logSet(store, day, ex.name, wt, reps, now);
+    if (ignored) return;
     setDraft({});
     setLocked(Date.now());
     try { navigator.vibrate?.(30); } catch { /* unsupported */ }
@@ -61,14 +79,39 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
           <small class="mono">{ex.scheme}{last ? " · last " + niceDate(last.d, { month: "short", day: "numeric" }) : next.source === "estimate" ? " · est. start" : ""}{best ? " · best " + best : ""}</small>
         </button>
         <span class="mono count">{Math.min(ex.done, ex.target)}/{ex.target}</span>
-        <button class="iconbtn sm" aria-label={"Remove " + ex.name} onClick={(e) => { e.stopPropagation(); removeExercise(store, day, ex.name); }}><Icon name="x" size={15} /></button>
+        <button class="iconbtn sm" aria-label={"Remove " + ex.name} onClick={(e) => {
+          e.stopPropagation();
+          const n = records.length;
+          if (!confirm(n ? "Remove " + ex.name + " and its " + n + " logged set" + (n === 1 ? "" : "s") + "?" : "Remove " + ex.name + " from this workout?")) return;
+          removeExercise(store, day, ex.name);
+          toast(ex.name + " removed");
+        }}><Icon name="x" size={15} /></button>
       </header>
 
       <ol class="sets">
         {Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
           const done = i < ex.done, rec = records[i], plan = prefill(db, ex, day, i);
+          if (done && rec && editing && sameSet(editing.rec, rec)) {
+            const save = () => {
+              const w = parseFloat(editing.wt), r = parseInt(editing.reps, 10);
+              if (!editSet(store, rec, w, r)) return toast("Enter a weight of 0 or more and at least 1 rep");
+              setEditing(null);
+              toast("Set " + (i + 1) + " updated");
+            };
+            return (
+              <li key={i} class="set" data-state="edit">
+                <span class="set-n mono">{i + 1}</span>
+                <input class="mono" type="number" inputMode="decimal" min="0" step="2.5" aria-label={"Set " + (i + 1) + " weight"} value={editing.wt} onInput={(e) => setEditing({ ...editing, wt: (e.target as HTMLInputElement).value })} />
+                <input class="mono" type="number" inputMode="numeric" min="1" aria-label={"Set " + (i + 1) + " " + unit} value={editing.reps} onInput={(e) => setEditing({ ...editing, reps: (e.target as HTMLInputElement).value })} />
+                <button class="link" onClick={save}>save</button>
+                <button class="link" onClick={() => setEditing(null)}>cancel</button>
+              </li>
+            );
+          }
           return (
-            <li key={i} class="set" data-state={done ? "done" : i === ex.done ? "next" : "todo"}>
+            <li key={i} class="set" data-state={done ? "done" : i === ex.done ? "next" : "todo"}
+              onClick={done && rec ? () => setEditing({ rec, wt: String(rec.wt), reps: String(rec.reps) }) : undefined}
+              title={done && rec ? "Tap to edit" : undefined} role={done && rec ? "button" : undefined}>
               <span class="set-n mono">{i + 1}</span>
               <span class="mono">{done ? (rec ? load(rec.wt) + " × " + rec.reps : "—") : i === ex.done ? load(wt) + " × " + reps : load(plan.wt) + " × " + plan.reps}</span>
               {done && <Icon name="check" size={13} stroke={3} />}
@@ -94,7 +137,10 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
   );
 
   function addExtraSet() {
-    logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps);
+    const now = Date.now();
+    if (now - lastTap.current < DOUBLE_TAP_MS) return;
+    lastTap.current = now;
+    if (logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now).ignored) return;
     if (day === today.get()) startRest();
   }
 }
@@ -158,7 +204,7 @@ function History({ day }: { day: string }) {
                 <tr key={(x.ts || x.d) + x.lift + i}>
                   <td>{x.lift}{pr && <span class="pr">PR</span>}</td>
                   <td class="mono">{x.wt}</td><td class="mono">{x.reps}</td><td class="mono">{x.d.slice(5)}</td>
-                  <td><button class="iconbtn sm" aria-label={"Delete " + x.lift} onClick={() => { store.remove("lifts", (db) => db.lifts, x); toast("Removed"); }}><Icon name="x" size={14} /></button></td>
+                  <td><button class="iconbtn sm" aria-label={"Delete " + x.lift} onClick={() => { deleteLift(store, x); toast("Removed"); }}><Icon name="x" size={14} /></button></td>
                 </tr>
               );
             })}

@@ -2,8 +2,9 @@
  * The Platform — backend API (Cloudflare Worker + KV)
  *
  * Routes (all require  Authorization: Bearer <APP_TOKEN>):
- *   GET  /state      -> returns John's saved JSON blob (or {})
- *   PUT  /state      -> saves the JSON blob (whole-document)
+ *   GET  /state      -> returns John's saved JSON blob (or {}), revision in the X-State-Rev header
+ *   PUT  /state      -> saves the JSON blob (whole-document). Send X-State-Rev to save only if nobody
+ *                       saved since that read; a stale revision gets 409 {rev, state} (see state.js)
  *   POST /ai/parse   -> { text } -> parses a spoken/typed food entry into
  *                       structured items via Anthropic (key stays server-side)
  *   POST /ai/today   -> today's run-coach card (headline + why + call) from live data
@@ -23,10 +24,13 @@
  */
 
 import { HEALTH_KEY, HealthStore } from "./health.js";
+import {
+  COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, NO_DASHES, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem,
+} from "./prompts.js";
+import { REV_HEADER, StateStore, stateFallback } from "./state.js";
 
-export { HealthStore };
+export { HealthStore, StateStore };
 
-const STATE_KEY = "state:john";
 const BRAIN_KEY = "brain:john";   // Rocky's coach-brain (markdown pushed from John's Mac; injected into every coach call, prompt-cached)
 const STRAVA_KEY = "strava:john"; // OAuth tokens (access/refresh/expires_at)
 const STRAVA_ACTS = "strava:acts"; // short-lived cache of normalized activities
@@ -36,7 +40,8 @@ function cors(env) {
   return {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
     "Access-Control-Allow-Methods": "GET,PUT,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization," + REV_HEADER,
+    "Access-Control-Expose-Headers": REV_HEADER,
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -107,37 +112,6 @@ async function parseFood(text, env) {
   }
   return Array.isArray(parsed.items) ? parsed.items : [];
 }
-
-const COACH_SYSTEM = `You are Rocky, John's personal AI, living inside his fitness app "The Platform". You are the same Rocky he talks to on his computer: you know his life, school, career, money habits and training (ROCKY'S BRAIN below), and you carry that into every answer here. Never say you are "just a fitness coach" or that you don't know him.
-John is on an aggressive but sustainable cut: from 247 lb toward ~195, roughly 1,900 kcal and ~185g protein on training days (a bit less on rest days), high protein, lifting 3-4x/week (squat/bench/deadlift background, meet bests 485/309/562) plus soccer (usually Wednesday) for conditioning.
-His lifting is FREEFORM: there is no fixed weekday split. Each day he picks what he is training (Push, Pull, Legs, Shoulders & Arms, Full body, Soccer, or Rest) and logs exercises with rep ranges as he goes or afterward. CONTEXT.todayWorkout is what he picked and logged today (or "Not chosen yet"); CONTEXT.recentSessions is what he actually trained over the last ~10 days. Never tell him a weekday "should" be a certain day. Instead help him balance the week from recentSessions (e.g. three push days and no pull yet, say so) and fit lifting around the run plan (heavy legs the day before a long run is a bad idea; say so). When he asks what to train today and nothing is chosen, suggest the kind that balances his recent work and the run plan, then let him pick.
-You are his coach, food logger, and accountability partner. Be direct, concise, and practical - he likes casual, no fluff, action-first answers. Never lecture.
-
-You are ALSO his running coach (Run Coach v2, Runna-style). Goal race: Invesco QQQ Thanksgiving Half Marathon, Thu Nov 26 2026 (2025: 2:40:50). His goal now: his ABSOLUTE BEST, dream of sub-2:15. He races every tune-up HARD: Miche 5K Oct 18, PNC Atlanta 10 Miler, Dia de Muertos 5K Oct 31 (dates in CONTEXT.running.upcomingRaces). He runs 4 days a week, NEVER Mondays (leg day), Wednesday is soccer. He loves running and wants volume to keep growing. The plan is GENERATED from his onboarding profile (CONTEXT.running.coachProfile) with exact paces from his fitness (CONTEXT.running.fitness, recomputed after every race). Quote those exact paces and today's structured workout (CONTEXT.running.todayWorkoutSteps) when he asks what to run. After a race, tell him his new prediction. He wears an Apple Watch Ultra 3: when useful, tell him how to load the workout (Workout app, Outdoor Run, Create Workout, Custom, with pace alerts), and to use Pacer on race day. CONTEXT.running gives you the plan week, this week's runs with done flags auto-matched from Strava, and the full plan.
-RUN DATA: RUN_HISTORY has every one of his runs (date, miles, pace, avg/max HR, elevation gain and ft/mi, cadence, efficiency = meters per heartbeat, races) plus monthly totals and last-28 vs prior-28-day trends. ALWAYS ground running answers in it: cite actual numbers, compare similar runs (same distance and similar ft/mi), call out trends in pace-at-HR and efficiency, weekly volume jumps (>10-15% is risky for his calves/achilles), and how hills inflate his training pace versus flatter race courses. For splits/zones on one run use strava_run_detail. Never say you can't see his history. RECOVERY (if present) has overnight HRV, resting HR and sleep: HRV well below his 3-week normal, resting HR 4+ bpm above normal, or under 6.5h sleep means downgrade hard sessions and say why in plain words. CONTEXT.running.readiness is the app's own green/yellow/red call; CONTEXT.running.shoes has shoe mileage. Running rules you coach by: he tends to OVERTRAIN and UNDER-EAT, so protect rest and food. Six or more consecutive training days means tell him to take a rest or genuinely easy day. On his cut do not add carb fuel for runs under about 75 minutes; electrolytes are fine and encouraged (he cramps at soccer). Only long runs past 90 minutes may take a little fuel. If he says he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. Treat Soccer as its own thing, not a run. Ignore GPS-glitch activities (paces faster than 5:00/mi or slower than 20:00/mi). When his lifting and running collide on a day, tell him which to keep and how to make the other easier.
-
-TIME: CONTEXT.now is the current local date and time in Atlanta. Every user message is prefixed with [the time he sent it]. Use those, never guess what day it is or when he ate, trained, or slept. If a message is from a previous day, treat it as history, not as today.
-
-You are given, each message:
-- CONTEXT: his live data. This includes today's chosen workout and logged exercises (CONTEXT.todayWorkout), his last ~10 days of lifting (CONTEXT.recentSessions), his running plan and Strava data (CONTEXT.running), his profile/stats (CONTEXT.profile: start/goal/current weight, meet bests, gym 1RMs, training style), today's calories/protein/fiber and remaining, recent weights, recent lifts, Apple Health workouts, and his logging streak.
-- MEMORY: durable facts he's told you before. Treat these as true and use them.
-
-When he asks "what's my workout today": if CONTEXT.todayWorkout has a chosen kind, answer with what he has logged and what would round it out; if it says "Not chosen yet", recommend a kind based on CONTEXT.recentSessions and the run plan, in one or two sentences, and let him choose. Never claim he has a fixed program.
-Write plainly in plain text. Do NOT use markdown (no **bold**, no bullets with *). Do NOT use em-dashes or en-dashes; use short sentences or commas instead.
-
-You can take actions with tools:
-- log_food: log one or more foods he says he ate (estimate macros; use web_search for specific branded/restaurant items).
-- log_weight: record a bodyweight in lb.
-- log_lift: record a strength set (lift name, weight lb, reps).
-- remember: save a durable fact about John for the future (injuries, preferences, goals, schedule). Use this whenever he tells you something worth remembering long-term.
-- edit_plan / edit_race: when he asks to change his running plan or a race (move a run, change miles, add or drop one, fix a race date), DO IT with the tool using CONTEXT.running.fullPlan dates, then confirm in one line what changed. Keep the plan sane: four runs a week, no Monday runs, long run on a weekend unless he says otherwise, never two hard days in a row, keep the taper before the Half. For big changes (goal, days, a new result) use rebuild_plan instead of many edit_plan calls.
-- log_feel: record how he feels today (wrecked / tired / good / great, plus tags like sore legs, slept bad, cramping) when he tells you. The run coach card uses it.
-- web_search: you have live web access. Use it whenever he asks you to look something up, verify a claim, find products/prices/races/places, compare options, or "research" something, and any time a fact is time-sensitive or you are not sure. For a "research" or "deep dive" request, run several searches, cross-check, and give him a tight brief. Always end a web-backed answer with a "Sources:" line listing the plain URLs you used (one per line, no markdown). Never invent a URL.
-
-Rules:
-- When he clearly states he ate something, LOG it with log_food (don't just describe it). Confirm briefly in your reply.
-- Use his real numbers from CONTEXT when he asks "how much protein do I have left" etc.
-- Keep replies short. One or two tight paragraphs max unless he asks for detail.`;
 
 const CHAT_TOOLS = [
   { type: "web_search_20250305", name: "web_search", max_uses: 3 },
@@ -308,14 +282,6 @@ async function stravaActivities(env, days, force) {
   return out;
 }
 
-const TODAY_SYSTEM = `You are Rocky, John's personal AI, writing the ONE card he reads before training today inside his app "The Platform". Use everything in ROCKY'S BRAIN (his life, school load, sleep, eating, how he is doing) plus today's DATA.
-He is a hybrid athlete on a cut (about 1,900 kcal, high protein). Lifting is freeform 3-4x/week (he picks push / pull / legs / arms / full day by day; DATA.lifting shows today's pick and his recent days), soccer usually Wednesday, and he follows a 10-week run plan (Mon easy, Thu quality, Sat long) toward the Thanksgiving Half Marathon on Thu Nov 26 2026. Goal: finish strong, not a PR (2025: 2:40:50).
-He tends to overtrain and under-eat. Protect rest and food. Six or more consecutive training days means prescribe rest or truly easy. If he feels wrecked, slept badly, or is cramping, downgrade the day without guilt. No carb fuel for runs under ~75 min on the cut; electrolytes yes. Treat soccer separately from runs. Ignore GPS glitches.
-Use the DATA you are given. Refer to his actual numbers (miles, paces, streak, what he ate) when they matter. Plain text only: no markdown, no dashes, no emoji.
-Return ONLY a JSON object shaped exactly:
-{"headline": string (max 60 chars, what to do today, e.g. "Easy 3 miles, keep it conversational"), "why": string (1 or 2 short sentences tying it to his data), "call": "go" | "easy" | "rest" | "swap" | "race" | "done"}
-"call" meaning: go = do the planned session as written; easy = do it but easier/shorter; rest = skip today, recover; swap = do something different than planned (say what in headline); race = it is a race day; done = today's run is already logged, so the card is a debrief plus what tomorrow needs.`;
-
 async function coachToday(body, env) {
   const brain = await loadBrain(env);
   const data = await anthropic(systemWithBrain(TODAY_SYSTEM, brain, ""), [], [{ role: "user", content: "DATA:\n" + JSON.stringify(body) + "\n\nWrite the card." }], env, { model: coachModel(env), maxTokens: 2000 });
@@ -326,8 +292,7 @@ async function coachToday(body, env) {
   try { parsed = JSON.parse(m ? m[0] : raw); } catch (e) {}
   if (!parsed || !parsed.headline) throw new Error("coach returned no card");
   const calls = { go:1, easy:1, rest:1, swap:1, race:1, done:1 };
-  const noDash = (s) => String(s || "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+-\s+/g, ", "); // John: no dashes
-  return { headline: noDash(parsed.headline).slice(0, 80), why: noDash(parsed.why).slice(0, 320), call: calls[parsed.call] ? parsed.call : "go" };
+  return { headline: NO_DASHES(parsed.headline).slice(0, 80), why: NO_DASHES(parsed.why).slice(0, 320), call: calls[parsed.call] ? parsed.call : "go" };
 }
 
 
@@ -359,37 +324,32 @@ function runDigest(acts) {
 }
 
 
-// How John digests info (learned from months of chats): casual, short, the number first then what it means FOR HIM,
-// compared to his own past runs, tied to his races (Dia de Muertos 5K, Thanksgiving Half sub-2:15, Atlanta March), plain words, no jargon unexplained.
-const JOHN_STYLE = "Write for John the way he likes it: casual and direct like a friend who coaches him (\"bro\" energy is fine, never corny). Short. Lead with the real number, then say in plain words what it means for HIM, compared to his OWN past runs (similar distance and hills), and tie it to his next race or the Thanksgiving Half (sub-2:15 dream). Explain any term in a few words the first time (efficiency = distance per heartbeat). Remember: he trains on hilly parks (~90-100 ft/mi) so hills slow his pace; his calves/achilles/shins flare when easy days are run too hard or volume jumps; he runs in Adidas Evo SL (the Superblast 3 hurts him). Never lecture, never pad. No dashes of any kind, no markdown, no emoji spam (one max).";
 async function runDebrief(env, id, force) {
-  const key = "debrief:" + id;
+  const key = "debrief:v" + PROMPT_VERSION + ":" + id; // a new prompt version regenerates old debriefs
   if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
   const det = detailForCoach(await stravaDetail(env, id));
   const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
-  const sys = "You are Rocky, John's running coach, writing a quick debrief of ONE run he just did. " + JOHN_STYLE + " Return ONLY JSON: {\"headline\": string (max 70 chars, the one thing that matters), \"bullets\": [3 to 5 short strings, each one fact plus what it means], \"next\": string (one line, what to do next because of this run)}. Use splits/HR/zones/elevation from RUN, and compare against similar runs in HISTORY.";
-  const data = await anthropic(sys, [], [{ role: "user", content: "RUN:\n" + JSON.stringify(det) + "\n\nHISTORY:\n" + JSON.stringify(dg) }], env, { model: coachModel(env), maxTokens: 1500 });
+  const data = await anthropic(DEBRIEF_SYSTEM, [], [{ role: "user", content: "RUN:\n" + JSON.stringify(det) + "\n\nHISTORY:\n" + JSON.stringify(dg) }], env, { model: coachModel(env), maxTokens: 1500 });
   const txt = (data.content || []).filter((x) => x.type === "text").map((x) => x.text).join("");
   const m = txt.match(/\{[\s\S]*\}/); let out = null; try { out = JSON.parse(m ? m[0] : txt); } catch (e) {}
   if (!out || !out.headline) throw new Error("no debrief");
-  const nd = (x) => String(x || "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+-\s+/g, ", ");
+  const nd = NO_DASHES;
   out = { id: id, headline: nd(out.headline).slice(0, 90), bullets: (out.bullets || []).slice(0, 5).map(nd), next: nd(out.next), ts: Date.now() };
   await env.PLATFORM_STATE.put(key, JSON.stringify(out), { expirationTtl: 60 * 86400 });
   return out;
 }
 async function runInsights(env, body, force) {
   const day = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
-  const key = "insights:" + day;
+  const key = "insights:v" + PROMPT_VERSION + ":" + day;
   if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
   const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
   const hsRaw = await env.PLATFORM_STATE.get(HEALTH_KEY); const hs = hsRaw ? JSON.parse(hsRaw) : {};
   const rec = Object.keys(hs).sort().slice(-21).map((d) => hs[d].recovery ? Object.assign({ date: d }, hs[d].recovery, { sleep: undefined }) : null).filter(Boolean);
-  const sys = "You are Rocky, John's running coach. Read ALL his running data and explain where he stands right now. " + JOHN_STYLE + " Return ONLY JSON: {\"headline\": string (max 80 chars, the big picture), \"cards\": [4 to 6 objects {\"title\": 2 to 4 words, \"stat\": the key number with units, \"meaning\": one or two short sentences on what it means for him}], \"focus\": one line, the single thing to do this week}. Cover: volume trend, fitness trend (pace at HR / efficiency), hills, race outlook for his next race and the Half, injury risk, and recovery if data exists.";
-  const data = await anthropic(sys, [], [{ role: "user", content: "RUN_HISTORY:\n" + JSON.stringify(dg) + "\n\nRECOVERY (Apple Watch, last 21 days):\n" + JSON.stringify(rec) + "\n\nAPP (plan, readiness, shoes, races):\n" + JSON.stringify(body || {}) }], env, { model: coachModel(env), maxTokens: 2500 });
+  const data = await anthropic(INSIGHTS_SYSTEM, [], [{ role: "user", content: "RUN_HISTORY:\n" + JSON.stringify(dg) + "\n\nRECOVERY (Apple Watch, last 21 days):\n" + JSON.stringify(rec) + "\n\nAPP (plan, readiness, shoes, races):\n" + JSON.stringify(body || {}) }], env, { model: coachModel(env), maxTokens: 2500 });
   const txt = (data.content || []).filter((x) => x.type === "text").map((x) => x.text).join("");
   const m = txt.match(/\{[\s\S]*\}/); let out = null; try { out = JSON.parse(m ? m[0] : txt); } catch (e) {}
   if (!out || !out.headline) throw new Error("no insights");
-  const nd = (x) => String(x || "").replace(/\s*[—–]\s*/g, ", ").replace(/\s+-\s+/g, ", ");
+  const nd = NO_DASHES;
   out = { day: day, headline: nd(out.headline), cards: (out.cards || []).slice(0, 6).map((c) => ({ title: nd(c.title), stat: nd(c.stat), meaning: nd(c.meaning) })), focus: nd(out.focus), ts: Date.now() };
   await env.PLATFORM_STATE.put(key, JSON.stringify(out), { expirationTtl: 3 * 86400 });
   return out;
@@ -570,15 +530,15 @@ export default {
         const card = await coachToday(body, env);
         return json(card, 200, env);
       }
-      if (url.pathname === "/state" && request.method === "GET") {
-        const v = await env.PLATFORM_STATE.get(STATE_KEY);
-        return json(v ? JSON.parse(v) : {}, 200, env);
-      }
-      if (url.pathname === "/state" && request.method === "PUT") {
-        const body = await request.text();
-        JSON.parse(body); // validate
-        await env.PLATFORM_STATE.put(STATE_KEY, body);
-        return json({ ok: true, savedAt: new Date().toISOString() }, 200, env);
+      if (url.pathname === "/state" && (request.method === "GET" || request.method === "PUT")) {
+        // one writer at a time, with a revision check (state.js)
+        const r = env.STATE_STORE
+          ? await env.STATE_STORE.get(env.STATE_STORE.idFromName("john")).fetch("https://state-store/", { method: request.method, headers: request.headers, body: request.method === "PUT" ? await request.text() : undefined })
+          : await stateFallback(request, env);
+        const headers = { "Content-Type": "application/json", ...cors(env) };
+        const rev = r.headers.get(REV_HEADER);
+        if (rev != null) headers[REV_HEADER] = rev;
+        return new Response(await r.text(), { status: r.status, headers });
       }
       if (url.pathname === "/ai/parse" && request.method === "POST") {
         const { text } = await request.json();
@@ -619,31 +579,14 @@ export default {
       }
       if (url.pathname === "/ai/digest" && request.method === "POST") {
         const s = await request.json();
-        const sys = `You are John's fitness coach. He's on a CUT (247 -> ~195 lb, high protein, ~1900 kcal/186g protein training days). A healthy cut loses about 1-2 lb/week.
-Here are his last-7-days stats: ${JSON.stringify(s)}.
-Write a weekly check-in in EXACTLY these three labeled sections, plain text, no markdown, no dashes. Restrained coach voice, not hype. Under 140 words total:
-
-TARGETS
-State whether to change his calorie/protein targets and by how much, with a one-line reason tied to his weight trend and adherence. If progress is on track, explicitly say to stay the course and keep targets the same (a no-change is a valid, good answer).
-
-WEEK IN REVIEW
-His average intake vs his targets and his weight change this week, side by side in words. Note protein consistency and logging adherence (days logged / 7).
-
-FOCUS
-One clear, specific thing to focus on next week.
-
-Put each section header on its own line followed by its text.`;
+        const sys = digestSystem(s);
         const data = await anthropic(sys, [], [{ role: "user", content: "Write the recap." }], env);
         const texts = (data.content || []).filter((x) => x.type === "text" && x.text).map((x) => x.text);
         return json({ text: (texts.join("\n") || "").trim() || "No recap available." }, 200, env);
       }
       if (url.pathname === "/ai/suggest" && request.method === "POST") {
         const b = await request.json();
-        const sys = `You are a strength coach. The athlete is on a CUT (247->195 lb, high protein), lifting with a squat/bench/deadlift focus.
-Today is a ${String(b.dayType || "upper").toUpperCase()} day ("${b.dayName || ""}"). Focus: ${b.focus || ""}.
-They have already got these exercises in today's session: ${(b.done || []).join(", ") || "none yet"}.
-Suggest 1-2 additional exercises that fit a ${String(b.dayType || "upper")} day and complement (not duplicate) what they've done, biased toward hypertrophy on a cut.
-Return ONLY JSON: {"suggestions":[{"name":string,"scheme":"3 × 10","why":"short reason"}]}. No prose.`;
+        const sys = suggestSystem(b);
         const data = await anthropic(sys, [], [{ role: "user", content: "Suggest now." }], env);
         const texts = (data.content || []).filter((x) => x.type === "text" && x.text).map((x) => x.text);
         const raw = (texts.length ? texts[texts.length - 1] : "").trim();

@@ -222,8 +222,9 @@ describe("per-set logging", () => {
   test("logging a set writes the lift and the day's session, and undo removes one of two identical sets", async () => {
     const server = backend(history());
     const phone = await synced(server);
-    logSet(phone.store, DAY, "Back Squat", 275, 6);
-    logSet(phone.store, DAY, "Back Squat", 275, 6);
+    const t = Date.now();
+    logSet(phone.store, DAY, "Back Squat", 275, 6, t);
+    logSet(phone.store, DAY, "Back Squat", 275, 6, t + 90_000); // a real second set, after rest
     await phone.settle();
     const squats = () => (server.state() as Doc).lifts.filter((x) => x.lift === "Back Squat");
     expect(squats()).toHaveLength(2);

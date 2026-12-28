@@ -70,7 +70,7 @@ function Detail({ d }: { d: any }) {
   const fastest = Math.min(...(d.splits || []).filter((s: any) => s.paceSec).map((s: any) => s.paceSec));
   const meta = [d.device, d.gear, d.city, d.elevHighFt != null && "elev " + d.elevLowFt + "–" + d.elevHighFt + " ft",
     d.start && "started " + new Date(wallTime(d.start)).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })].filter(Boolean);
-  const shoe = shoeOf(store.db, { id: d.id, date: d.date });
+  const shoe = shoeOf(store.db, { id: d.id, date: d.date, start: d.start });
   const ask = `Break down my run "${d.name}" on ${d.date} (Strava id ${d.id}): splits, heart rate, what went well, what to fix, and how it fits my plan.`;
   return (
     <>

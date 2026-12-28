@@ -1,5 +1,6 @@
 import type { Doc, Food, Health, Macros, MealSlot, PlannedRun, Targets } from "../data/types";
 import type { Store } from "../data/store";
+import { Sync } from "../data/sync";
 import { addDays, dowOf } from "./dates";
 import { chosenKind, DAY_KINDS } from "./training";
 
@@ -37,6 +38,29 @@ export function dayType(db: Doc, k: string, planned: PlannedRun | null): "train"
   return dowOf(k) === 0 ? "rest" : "train";
 }
 export const targetsFor = (db: Doc, type: "train" | "rest"): Targets => db.settings.targets?.[type] ?? DEFAULT_TARGETS[type];
+
+/* a typed target: a whole, non-negative number (negative, blank or junk becomes 0) */
+export const targetValue = (raw: string | number) => { const n = typeof raw === "number" ? raw : parseFloat(raw); return isFinite(n) && n > 0 ? Math.round(n) : 0; };
+export const cleanTargets = (t: Targets): Targets =>
+  ({ cal: targetValue(t.cal), p: targetValue(t.p), c: targetValue(t.c), f: targetValue(t.f), fib: targetValue(t.fib) });
+
+/* Moves one logged food to another meal. Found by value, not object identity: a sync may have replaced
+ * the day's list since it was drawn. */
+export function moveFood(store: Store, k: string, item: Food, meal: MealSlot): boolean {
+  const list = store.db.food[k] || [];
+  let i = list.findIndex((x) => Sync.same(x, item));
+  if (i < 0) i = list.findIndex((x) => (x.ts || 0) === (item.ts || 0) && x.name === item.name && (x.amt || "") === (item.amt || "") && x.cal === item.cal);
+  if (i < 0) return false;
+  if (list[i].meal === meal) return true;
+  store.update((db) => { db.food[k][i] = { ...db.food[k][i], meal }; });
+  return true;
+}
+
+/* For async work started from a form: only the newest request may write its result. */
+export function createLatest() {
+  let n = 0;
+  return { start: () => ++n, isCurrent: (token: number) => token === n, cancel: () => void ++n };
+}
 
 export const foodOn = (db: Doc, k: string): Food[] => db.food[k] || [];
 export const totals = (list: Food[]) =>

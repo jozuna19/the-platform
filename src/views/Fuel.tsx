@@ -1,6 +1,6 @@
 import { openSheet, toast, today, useStore, viewing } from "../data/app";
 import { addDays, niceDate } from "../domain/dates";
-import { addFoods, burnedOn, dayType, foodOn, foodStreak, MEALS, mealOf, recentFoods, STAPLES, targetsFor, totals } from "../domain/food";
+import { addFoods, burnedOn, dayType, foodOn, foodStreak, MEALS, mealOf, moveFood, recentFoods, STAPLES, targetsFor, totals } from "../domain/food";
 import { planFor } from "../domain/run";
 import type { Food, MealSlot } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -50,10 +50,7 @@ function Macros({ day }: { day: string }) {
 function FoodLog({ day }: { day: string }) {
   const store = useStore();
   const list = foodOn(store.db, day);
-  const move = (item: Food, meal: MealSlot) => store.update((db) => {
-    const i = (db.food[day] || []).indexOf(item);
-    if (i >= 0) db.food[day][i] = { ...item, meal };
-  });
+  const move = (item: Food, meal: MealSlot) => { if (!moveFood(store, day, item, meal)) toast("Couldn't find that item. It may have changed on another device."); };
   const copyYesterday = () => {
     const src = foodOn(store.db, addDays(day, -1));
     if (!src.length) return toast("Nothing logged the day before");

@@ -66,6 +66,7 @@ function weekStart(d){var x=new Date(d);x.setDate(x.getDate()-x.getDay());return
 
 /* ---------- cloud sync ---------- */
 /* Every write to the cloud is read, merge, write: see sync.js. */
+var REV_HEADER="X-State-Rev"; // the cloud copy's revision, sent back on save (see worker/src/state.js)
 var syncTimer=null, syncChain=Promise.resolve();
 var synced=false; // true once this session has reconciled with the cloud; automatic writers wait for it
 function setSync(s){var d=document.getElementById("syncDot"); if(d) d.setAttribute("data-s",s);}
@@ -77,6 +78,11 @@ function localSave(){
 function setBase(url,doc){
   base={url:url,doc:doc};
   try{localStorage.setItem(BASEKEY,JSON.stringify(base));}catch(e){ try{localStorage.removeItem(BASEKEY);}catch(_){} }
+}
+/* after merging a cloud copy, that copy is what this device last saw; a stale (older) read never moves it back */
+function advanceBase(url,remote){
+  var doc=Sync.normalize(JSON.parse(JSON.stringify(remote)));
+  if(!base||base.url!==url||!base.doc||!base.doc.meta||doc.meta.updated>=(base.doc.meta.updated||0)) setBase(url,doc);
 }
 function save(){ db.meta.updated=Sync.stamp(db); localSave(); queueSync(); }
 function queueSync(){
@@ -100,18 +106,36 @@ function syncOnce(){
   var timeout=abort&&setTimeout(function(){abort.abort();},20000); // a hung request must not block later syncs
   var signal=abort?abort.signal:undefined;
   setSync("sync");
-  return fetch(url+"/state",{headers:auth,cache:"no-store",signal:signal})
-   .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
-   .then(function(remote){
-     if(!Sync.isDoc(remote)) throw new Error("not a state document");
-     if(url!==cfg.url.replace(/\/$/,"")) return; // settings changed mid-request
-     var out=Sync.reconcile(base&&base.url===url?base.doc:null, db, remote, boot);
-     adopt(out.doc); synced=true;
-     if(!out.push){ setBase(url,Sync.normalize(remote)); return; }
-     var body=JSON.stringify(out.doc);
-     return fetch(url+"/state",{method:"PUT",headers:{"Authorization":auth.Authorization,"Content-Type":"application/json"},body:body,signal:signal})
-      .then(function(r){ if(!r.ok) throw new Error(r.status); setBase(url,JSON.parse(body)); });
-   })
+  // The backend refuses a save made from an out-of-date read (409, with what is there now): merge with
+  // that and try again. The revision header is what lets it tell; without it nothing can be saved over data.
+  function attempt(remote,rev,tries){
+    if(!Sync.isDoc(remote)) throw new Error("not a state document");
+    if(url!==cfg.url.replace(/\/$/,"")) return; // settings changed mid-request
+    var out=Sync.reconcile(base&&base.url===url?base.doc:null, db, remote, boot);
+    adopt(out.doc); synced=true;
+    if(!out.push){ setBase(url,Sync.normalize(remote)); return; }
+    var body=JSON.stringify(out.doc), headers={"Authorization":auth.Authorization,"Content-Type":"application/json"};
+    if(rev!=null) headers[REV_HEADER]=rev;
+    return fetch(url+"/state",{method:"PUT",headers:headers,body:body,signal:signal}).then(function(r){
+      if(r.status===409&&tries<3){
+        return r.json().catch(function(){return null;}).then(function(j){
+          // `remote` is now part of this device's copy, so it is the base for the next merge: otherwise its
+          // values would look like local edits and could undo what the other device saved after it
+          advanceBase(url,remote);
+          if(j&&Sync.isDoc(j.state)&&j.rev!=null) return attempt(j.state,String(j.rev),tries+1);
+          return pull().then(function(p){ return attempt(p.doc,p.rev,tries+1); });
+        });
+      }
+      if(!r.ok) throw new Error(r.status);
+      setBase(url,JSON.parse(body));
+    });
+  }
+  function pull(){
+    return fetch(url+"/state",{headers:auth,cache:"no-store",signal:signal})
+     .then(function(r){ if(!r.ok) throw new Error(r.status); var rev=r.headers&&r.headers.get?r.headers.get(REV_HEADER):null; return r.json().then(function(doc){ return {doc:doc,rev:rev}; }); });
+  }
+  return pull()
+   .then(function(p){ return attempt(p.doc,p.rev,0); })
    .then(function(){ setSync("ok"); })
    .catch(function(){ setSync("off"); }) // nothing is lost: the next sync merges again
    .then(function(){ clearTimeout(timeout); });
@@ -174,7 +198,7 @@ function dayEntry(k){return db.log[k]||(db.log[k]={done:false});}
 // What kind of day is this? Explicit choice wins; days logged under the old fixed split get their legacy label; else nothing.
 function dayKind(k){
   var e=db.log[k]; if(!e)return null;
-  if(e.kind)return e.kind;
+  if(e.kind&&Object.prototype.hasOwnProperty.call(DAY_KINDS,e.kind))return e.kind; // an unknown kind (bad import) is ignored, never drawn
   if((e.exercises&&e.exercises.length)||e.done||e.finished||e.sets){ var lk=LEGACY_KIND[new Date(k+"T12:00:00").getDay()]; if(lk)return lk; }
   return null;
 }
@@ -875,14 +899,15 @@ document.getElementById("cfgSave").addEventListener("click",function(){
   cfg.url=document.getElementById("cfgUrl").value.trim();cfg.tok=document.getElementById("cfgTok").value.trim();
   try{localStorage.setItem(CFGKEY,JSON.stringify(cfg));}catch(e){}
   var st=document.getElementById("cfgStatus");st.textContent="Testing…";
-  fetch(cfg.url.replace(/\/$/,"")+"/state",{headers:{"Authorization":"Bearer "+cfg.tok}})
-   .then(function(r){ if(r.status===401){st.textContent="Token rejected — check it.";setSync("off");return;}
+  var abort=window.AbortController?new AbortController():null, timer=abort&&setTimeout(function(){abort.abort();},20000); // never stuck on Testing…
+  fetch(cfg.url.replace(/\/$/,"")+"/state",{headers:{"Authorization":"Bearer "+cfg.tok},signal:abort?abort.signal:undefined})
+   .then(function(r){ clearTimeout(timer); if(r.status===401){st.textContent="Token rejected — check it.";setSync("off");return;}
      if(!r.ok)throw new Error(r.status);
      st.textContent="Connected ✓ pulling your data…";
      pullHealth(); pullStrava(false,drawStravaSettings);
      synced=false;
      return syncNow().then(function(){renderAll();setTimeout(function(){closeModal("setModal");},700);});})
-   .catch(function(){st.textContent="Couldn't reach the backend.";setSync("off");});
+   .catch(function(){clearTimeout(timer);st.textContent="Couldn't reach the backend.";setSync("off");});
 });
 function updateFoot(){document.getElementById("footNote").innerHTML=(cfg.url&&cfg.tok?"Cloud sync on":"Cloud sync off")+' &middot; <span id="streak">'+streakText()+'</span>';}
 function streakText(){var n=0,d=new Date(TODAY);for(var i=0;i<400;i++){if(isDayDone(iso(d),d.getDay()))n++;else if(i>0)break;d.setDate(d.getDate()-1);}return n>1?(n+"-day streak"):"";}

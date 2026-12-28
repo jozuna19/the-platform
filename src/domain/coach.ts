@@ -1,12 +1,21 @@
 /* Everything that crosses the /ai/* contract: what the coach is told, and applying what it asks for.
  * Field names match the classic app; the Worker's prompts read them. */
-import type { DayKind, Doc, Food, Race, RunType } from "../data/types";
+import type { ChatMessage, DayKind, Doc, Food, Race, RunType } from "../data/types";
 import type { Store } from "../data/store";
 import { addDays, dowOf, gapDays } from "./dates";
 import { DAY_KINDS, isDayDone, chosenKind, plannedKind, sessionFor } from "./training";
 import { addFoods, burnedOn, dayType, foodOn, foodStreak, targetsFor, totals } from "./food";
-import { GOAL_WEIGHT, START_WEIGHT, weighIns } from "./body";
+import { GOAL_RANGE, START_WEIGHT, weighIns } from "./body";
 import * as run from "./run";
+
+/* Part of the today card's cache key. Bump with the Worker's PROMPT_VERSION (worker/src/prompts.js) so
+ * cards written from an older profile regenerate. */
+export const COACH_PROMPT_VERSION = 2;
+/* chat kept on the device (sync.js keeps the same window in the cloud), and how much of it goes to /ai/chat */
+export const CHAT_KEEP = 100;
+export const CHAT_SEND = 24;
+/* a research reply (several web searches) can take a while; past this the coach stops waiting */
+export const CHAT_TIMEOUT_MS = 120000;
 
 export const MOODS: [string, string][] = [["wrecked", "Wrecked"], ["tired", "Tired"], ["good", "Good"], ["great", "Great"]];
 export const FEEL_TAGS = ["sore legs", "slept bad", "cramping", "stressed"];
@@ -61,7 +70,7 @@ const raceLine = (today: string) => (r: Race) => r.name + " · " + r.d + " · in
 /* the card is regenerated only when one of these changes */
 export function coachKey(store: Store, today: string) {
   const db = store.db, p = run.planFor(db, today), f = feelFor(db, today), d = p ? run.planDone(store.strava, p) : null;
-  return [today, p ? p.type + p.mi : "none", f ? (f.mood || "") + "|" + (f.tags || []).join(",") : "", d ? "done" : "todo",
+  return ["p" + COACH_PROMPT_VERSION, today, p ? p.type + p.mi : "none", f ? (f.mood || "") + "|" + (f.tags || []).join(",") : "", d ? "done" : "todo",
     run.trainStreak(store.strava, today), isDayDone(db, today) ? "lift" : "", Math.round(totals(foodOn(db, today)).cal / 300)].join("#");
 }
 
@@ -112,9 +121,9 @@ export function chatContext(store: Store, today: string) {
   const left = (eaten: number, target: number) => ({ eaten: Math.round(eaten), target, remaining: target - Math.round(eaten) });
   return {
     now: stampText(Date.now()) + " (America/New_York). This is the CURRENT date and time. User messages are prefixed with the time John sent them.",
-    today, trainingDay: b.type, goal: START_WEIGHT + " -> " + GOAL_WEIGHT + " lb cut",
+    today, trainingDay: b.type, goal: "~" + START_WEIGHT + " -> " + GOAL_RANGE + " lb recomposition cut, Atlanta Marathon Mar 7 2027",
     profile: {
-      startWeight: START_WEIGHT, goalWeight: GOAL_WEIGHT, currentWeight: w.length ? w[w.length - 1].v : START_WEIGHT,
+      startWeight: START_WEIGHT, goalWeight: GOAL_RANGE, currentWeight: w.length ? w[w.length - 1].v : START_WEIGHT,
       meetBests: { squat: 485, bench: 309, deadlift: 562 }, gymLifts: { squat1RM: 385, bench1RM: 260 },
       training: "Weekly split: Mon Lower, Tue Push, Wed Tempo run, Thu Pull, Fri Easy run, Sat Long run, Sun Rest. He logs sets as he goes and can override any day. Today's targets: " + t.cal + " kcal / " + t.p + "g protein.",
     },
@@ -145,7 +154,7 @@ export function chatContext(store: Store, today: string) {
       readiness: ready.level === "none" ? "no recovery data yet" : { score: ready.score, level: ready.level, reasons: ready.reasons },
       shoes: run.shoesOf(db).filter((s) => !s.retired).map((s) => s.name + ": " + Math.round(miles[s.id] || 0) + "/" + s.limit + " mi" + (run.defaultShoeId(db) === s.id ? " (default)" : "")),
       coachProfile: prof ? { goalRace: prof.goalRace, goalTime: prof.goalSec ? run.hms(prof.goalSec) : "absolute best", runDays: prof.days.map((d) => DOW_SHORT[d]), longDay: DOW_SHORT[prof.longDay], workoutDay: DOW_SHORT[prof.qualityDay], build: prof.push ? "push" : "steady" } : "not onboarded yet (tell him to tap Build my plan on the Run tab)",
-      fitness: fit ? { basedOn: fit.label, predicted: { "5K": run.hms(run.predictSec(fit.vdot, 5000)), "10mi": run.hms(run.predictSec(fit.vdot, 16093.4)), half: run.hms(run.predictSec(fit.vdot, 21097.5)) }, paces: { easy: run.zoneTxt("E", zones), threshold: run.zoneTxt("T", zones), interval: run.zoneTxt("I", zones), halfPace: run.zoneTxt(prof?.goalSec ? "G" : "HM", zones) } } : null,
+      fitness: fit ? { basedOn: fit.label, predicted: { "5K": run.hms(run.predictSec(fit.vdot, 5000)), "10mi": run.hms(run.predictSec(fit.vdot, 16093.4)), half: run.hms(run.predictSec(fit.vdot, 21097.5)), marathon: run.hms(run.predictSec(fit.vdot, 42195)) }, paces: { easy: run.zoneTxt("E", zones), threshold: run.zoneTxt("T", zones), interval: run.zoneTxt("I", zones), halfPace: run.zoneTxt(prof?.goalSec ? "G" : "HM", zones) } } : null,
       todayWorkoutSteps: p?.steps ? p.steps.map((s) => run.stepTxt(s, zones)) : null,
       editing: "You CAN change single runs with edit_plan (add/move/resize/remove by date), races with edit_race, and regenerate the whole plan with rebuild_plan (new goal time, run days, long/workout day, weekly miles, a new race result). Do it when he asks, confirm what changed.",
     },
@@ -193,9 +202,7 @@ export function applyAction(store: Store, today: string, a: CoachAction): string
         if (!c || !isDate(c.date)) continue;
         if (c.remove) { run.editPlan(store, c.date, null); notes.push("removed " + c.date); continue; }
         if (isDate(c.moveTo)) {
-          const cur = run.planFor(store.db, c.date);
-          run.editPlan(store, c.date, null);
-          run.editPlan(store, c.moveTo, { type: (c.type || cur?.type) as RunType, mi: c.mi ?? cur?.mi, note: c.note ?? cur?.note });
+          run.moveRun(store, c.date, c.moveTo, { type: c.type as RunType | undefined, mi: c.mi, note: c.note });
           notes.push(c.date.slice(5) + " → " + c.moveTo.slice(5));
           continue;
         }
@@ -208,8 +215,9 @@ export function applyAction(store: Store, today: string, a: CoachAction): string
       const P = store.db.runProfile;
       if (!P) return "Tap Build my plan on the Run tab first, then I can rebuild it.";
       const dn = (x: unknown) => DOW_INDEX[String(x).slice(0, 3).toLowerCase()];
+      const goalSec = input.goalTime && input.goalTime !== "best" ? run.parseRaceTime(String(input.goalTime), run.distMi(run.goalRace(store.db, today, P.goalRace)?.dist || "26.2 mi")) : null;
       if (input.goalTime === "best") P.goalSec = null;
-      else if (input.goalTime && run.parseHms(input.goalTime)) P.goalSec = run.parseHms(input.goalTime);
+      else if (goalSec) P.goalSec = goalSec;
       if (input.runDays?.length) { const days = input.runDays.map(dn).filter((x: number | undefined) => x != null); if (days.length >= 2) P.days = days; }
       if (input.longDay && dn(input.longDay) != null) P.longDay = dn(input.longDay);
       if (input.workoutDay && dn(input.workoutDay) != null) P.qualityDay = dn(input.workoutDay);
@@ -218,7 +226,7 @@ export function applyAction(store: Store, today: string, a: CoachAction): string
       if (input.weeklyMi) P.weeklyMi = +input.weeklyMi;
       if (input.longMi) P.longMi = +input.longMi;
       if (input.push != null) P.push = !!input.push;
-      const sec = input.resultTime ? run.parseHms(input.resultTime) : null;
+      const sec = input.resultTime && run.DIST_M[input.resultDist] ? run.parseRaceTime(String(input.resultTime), run.DIST_M[input.resultDist] / 1609.34) : null;
       if (run.DIST_M[input.resultDist] && sec) P.ref = { m: run.DIST_M[input.resultDist], sec, label: input.resultDist + " in " + input.resultTime, dist: input.resultDist, manual: true, date: today };
       run.rebuildRunPlan(store, today);
       return "Plan rebuilt · " + (store.db.genPlan || []).filter((q) => q.d >= today).length + " runs to go";
@@ -270,8 +278,43 @@ export function weekStats(store: Store, today: string) {
     daysLogged: logged, avgCal: Math.round(sum.cal / n), avgProtein: Math.round(sum.p / n), avgCarbs: Math.round(sum.c / n),
     avgFat: Math.round(sum.f / n), avgFiber: Math.round(sum.fib / n), workoutsDone: workouts,
     weightChangeLb: change != null ? Math.round(change * 10) / 10 : null, latestWeight: w.length ? w[w.length - 1].v : null,
-    goal: START_WEIGHT + " -> " + GOAL_WEIGHT + " cut",
+    goal: "~" + START_WEIGHT + " -> " + GOAL_RANGE + " lb recomposition cut",
   };
+}
+
+/* the newest messages, so the device never stores an endless conversation */
+export const trimChat = (chat: ChatMessage[], keep = CHAT_KEEP) => (chat.length > keep ? chat.slice(-keep) : chat);
+
+/* what /ai/chat receives: the last CHAT_SEND user/coach turns, each user turn stamped with when it was sent */
+export function chatHistory(chat: ChatMessage[], n = CHAT_SEND) {
+  return chat
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-n)
+    .map((m) => ({ role: m.role, content: (m.role === "user" && m.ts ? "[" + stampText(m.ts) + "] " : "") + m.content }));
+}
+
+export interface ChatTurn { ok: boolean; reply?: string; notes: string[]; felt: boolean; error?: string | null }
+/* One exchange with the coach. `day` is captured by the caller before anything is awaited, so a reply
+ * that lands after midnight still logs to the day the message was about. Never throws. */
+export async function chatTurn(store: Store, day: string, opts: { tone?: string; voice?: boolean } = {}): Promise<ChatTurn> {
+  let out: { reply?: string; actions?: CoachAction[] } | null = null;
+  try {
+    out = await store.api<{ reply?: string; actions?: CoachAction[] }>("/ai/chat", {
+      messages: chatHistory(store.db.chat), context: chatContext(store, day), memory: store.db.memory,
+      tone: opts.tone || store.db.settings.coachTone || "encouraging", voice: !!opts.voice,
+    }, "POST", { timeoutMs: CHAT_TIMEOUT_MS });
+  } catch { out = null; }
+  if (!out) return { ok: false, notes: [], felt: false, error: store.lastApiError || "network" };
+  const notes: string[] = [];
+  let felt = false;
+  for (const action of out.actions || []) {
+    try {
+      const note = applyAction(store, day, action);
+      if (note) notes.push(note);
+      felt ||= action.tool === "log_feel";
+    } catch { /* one bad action must not drop the reply */ }
+  }
+  return { ok: true, reply: out.reply, notes, felt };
 }
 
 export const mdlite = (s: string) => String(s).replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1").replace(/`(.+?)`/g, "$1").replace(/^#{1,6}\s*/gm, "").replace(/^\s*[-*]\s+/gm, "• ");

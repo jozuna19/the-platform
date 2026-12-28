@@ -17,7 +17,8 @@ export interface DayLog {
   done?: boolean;
   sets?: Record<string, number>;
 }
-export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number }
+/* id is set on sets logged from a workout card, so undo and edits touch exactly that set */
+export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string }
 export interface ManualRun { mi: number; t: string; d: string; ts?: number }
 export interface Weight { d: string; v: number }
 export interface Food {
@@ -37,7 +38,7 @@ export interface Step {
   mi?: number; z?: string; n?: number; dist?: number; min?: number; rest?: string;
 }
 export interface PlannedRun { d: string; type: RunType; mi: number; note: string; steps?: Step[] | null; phase?: string; edited?: boolean }
-export type PlanEdit = { removed: true } | { removed?: false; type?: RunType; mi?: number; note?: string } | null;
+export type PlanEdit = { removed: true } | { removed?: false; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | null;
 export interface Race { d: string; name: string; where?: string; dist?: string; goal?: boolean; done?: boolean; result?: string; removed?: boolean }
 export interface RunProfile {
   goalRace?: string; goalSec?: number | null;
@@ -51,6 +52,8 @@ export interface Settings {
   eatBack?: boolean; netCarbs?: boolean; targets?: { train?: Targets; rest?: Targets } | null;
   restSec?: number; coachTone?: "direct" | "encouraging"; voiceReplies?: boolean; voiceName?: string;
   voiceEngine?: "device" | "eleven"; elevenVoiceId?: string; elevenVoiceName?: string; defaultShoe?: string | null;
+  /* which pair was the default from when ("YYYY-MM-DDTHH:MM", "" = always); keeps old runs on their shoes */
+  shoeHistory?: { id: string | null; from: string }[];
 }
 
 export interface Doc {

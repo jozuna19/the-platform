@@ -50,15 +50,77 @@ function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x
 /* Device clocks drift, so never stamp earlier than anything already seen. */
 function stamp(db){ return Math.max(Date.now(),((db.meta&&db.meta.updated)||0)+1); }
 
+/* every day kind any build has written (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS) */
+var KINDS={push:1,pull:1,legs:1,arms:1,full:1,soccer:1,rest:1};
+
+var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races"];
+var LIST_FIELDS=["weights","waist","lifts","runs","meals","chat","memory","recipes"];
+/* chat is a rolling window: every device keeps the same newest messages, so the cloud copy stays small */
+var CHAT_MAX=100;
+
+/* a number, or a numeric string as an older copy may hold it; anything else is null */
+function num(x){
+  if(typeof x==="number") return isFinite(x)?x:null;
+  if(typeof x==="string"&&x.trim()!==""&&isFinite(+x)) return +x;
+  return null;
+}
+function str(x){ return typeof x==="string"; }
+/* numeric fields that are present but unreadable become 0, so arithmetic on them can never give NaN */
+function fixNumbers(x,keys){ keys.forEach(function(k){ if(k in x&&x[k]!==undefined&&(typeof x[k]!=="number"||!isFinite(x[k]))){ var n=num(x[k]); x[k]=n===null?0:n; } }); return x; }
+function isFood(x){ return isObj(x)&&str(x.name); }
+function fixFood(x){ return fixNumbers(x,["cal","protein","carbs","fat","fiber"]); }
+
+/* Records that cannot be read (null, a string where a record belongs, a record without its key fields)
+ * are dropped, and numbers stored as strings are read as numbers. Shapes the app wrote are untouched. */
+var RECORD={
+  lifts:function(x){ return isObj(x)&&str(x.lift)&&str(x.d)?fixNumbers(x,["wt","reps"]):null; },
+  runs:function(x){
+    if(!isObj(x)||!str(x.d)||num(x.mi)===null) return null;
+    if(typeof x.t==="number") x.t=String(x.t);
+    return fixNumbers(x,["mi"]);
+  },
+  weights:function(x){ return isObj(x)&&str(x.d)&&num(x.v)!==null?fixNumbers(x,["v"]):null; },
+  meals:function(x){ return isObj(x)&&str(x.name)&&Array.isArray(x.items)?(x.items=x.items.filter(isFood).map(fixFood),x):null; },
+  recipes:function(x){ return isObj(x)&&str(x.name)&&isObj(x.per)?(fixNumbers(x.per,["cal","protein","carbs","fat","fiber"]),x):null; },
+  chat:function(x){ return isObj(x)&&str(x.role)&&str(x.content)?x:null; },
+  memory:function(x){ return str(x)?x:null; },
+  waist:function(x){ return x===null||x===undefined?null:x; }
+};
+function cleanList(list,fix){ return list.map(function(x){ return fix(x); }).filter(function(x){ return x!==null; }); }
+function cleanMap(o,ok){ Object.keys(o).forEach(function(k){ if(!ok(o[k])) delete o[k]; }); }
+function orNull(x){ return x===null||isObj(x); }
+
 function normalize(d){
   if(!isObj(d)) d={};
-  ["log","food","dtype","feel","coachToday","runPlan","races"].forEach(function(k){ if(!isObj(d[k])) d[k]={}; });
-  ["weights","waist","lifts","runs","meals","chat","memory","recipes"].forEach(function(k){ if(!Array.isArray(d[k])) d[k]=[]; });
+  OBJECT_FIELDS.forEach(function(k){ if(!isObj(d[k])) d[k]={}; });
+  LIST_FIELDS.forEach(function(k){ d[k]=Array.isArray(d[k])?cleanList(d[k],RECORD[k]):[]; });
+  if(d.chat.length>CHAT_MAX) d.chat=d.chat.slice(-CHAT_MAX);
+  Object.keys(d.food).forEach(function(day){
+    if(Array.isArray(d.food[day])) d.food[day]=d.food[day].filter(isFood).map(fixFood);
+    else delete d.food[day]; // a day is a list of foods; anything else cannot be drawn or merged
+  });
+  Object.keys(d.log).forEach(function(day){
+    var e=d.log[day];
+    if(!isObj(e)){ delete d.log[day]; return; }
+    if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&Object.prototype.hasOwnProperty.call(KINDS,e.kind))) delete e.kind; // a kind no build knows can't be drawn
+    if("exercises" in e&&e.exercises!==undefined){
+      if(!Array.isArray(e.exercises)) delete e.exercises;
+      else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(function(x){ return fixNumbers(x,["target","done"]); });
+    }
+  });
+  cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
+  ["feel","coachToday","runPlan","races"].forEach(function(k){ cleanMap(d[k],orNull); });
   if(!isObj(d.meta)) d.meta={};
-  d.meta.updated=d.meta.updated||0;
+  d.meta.updated=num(d.meta.updated)||0;
   if(!isObj(d.meta.deleted)) d.meta.deleted={};
+  cleanMap(d.meta.deleted,function(v){ return typeof v==="number"&&isFinite(v); });
   if(!isObj(d.settings)) d.settings={eatBack:false};
-  d.runProfile=d.runProfile||null; d.genPlan=d.genPlan||null; d.shoes=d.shoes||null;
+  d.runProfile=isObj(d.runProfile)?d.runProfile:null;
+  d.genPlan=Array.isArray(d.genPlan)?d.genPlan.filter(function(p){ return isObj(p)&&str(p.d); }):null;
+  if(d.genPlan&&!d.genPlan.length) d.genPlan=null;
+  d.shoes=Array.isArray(d.shoes)?d.shoes.filter(function(x){ return isObj(x)&&str(x.id); }):null;
+  if(d.runShoe!==undefined){ if(isObj(d.runShoe)) cleanMap(d.runShoe,str); else delete d.runShoe; }
+  if(d.readyApplied!==undefined){ if(isObj(d.readyApplied)) cleanMap(d.readyApplied,orNull); else delete d.readyApplied; }
   delete d.health; // Apple Health has its own store on the backend
   return d;
 }
@@ -126,6 +188,7 @@ function mergeList(base,mine,theirs,path,key,ctx){
     var at=0;
     out=out.map(function(x,i){ at=x.ts||at; return {x:x,at:at,i:i}; })
       .sort(function(p,q){ return p.at-q.at||p.i-q.i; }).map(function(p){ return p.x; });
+    if(out.length>CHAT_MAX) out=out.slice(-CHAT_MAX);
   }
   return out;
 }
@@ -164,7 +227,7 @@ function withoutClock(d){ var c=clone(d); delete c.meta.updated; return c; }
  * Returns the merged document and whether the cloud needs it. */
 function reconcile(base,local,remote,boot){
   var mine=normalize(clone(local));
-  var hasCloud=Object.keys(remote).length>0;
+  var hasCloud=isObj(remote)&&Object.keys(remote).length>0;
   var theirs=normalize(clone(remote));
   var newer=mine.meta.updated>=theirs.meta.updated;
   var doc;
@@ -207,11 +270,24 @@ function importBackup(current,file){
   return doc;
 }
 
+/* true when a document holds at least one record worth restoring */
+function hasRecords(d){
+  if(LIST_FIELDS.some(function(k){ return d[k].length>0; })) return true;
+  if(Object.keys(d.food).some(function(day){ return d.food[day].length>0; })) return true;
+  var logged=Object.keys(d.log).some(function(day){ var e=d.log[day]; return !!(e.kind||(e.exercises&&e.exercises.length)||e.done||e.finished||e.sets); });
+  return logged||Object.keys(d.races).length>0||Object.keys(d.runPlan).length>0||!!d.runProfile||!!d.shoes;
+}
+/* A backup file: an object whose known fields have the right shape, holding at least one readable record. */
 function isBackup(x){
-  return isObj(x)&&["log","food","weights","lifts","runs"].some(function(k){ return x[k]&&typeof x[k]==="object"; });
+  if(!isObj(x)) return false;
+  var known=0, i;
+  for(i=0;i<OBJECT_FIELDS.length;i++) if(x[OBJECT_FIELDS[i]]!==undefined){ if(!isObj(x[OBJECT_FIELDS[i]])) return false; known++; }
+  for(i=0;i<LIST_FIELDS.length;i++) if(x[LIST_FIELDS[i]]!==undefined){ if(!Array.isArray(x[LIST_FIELDS[i]])) return false; known++; }
+  if(!known) return false;
+  try{ return hasRecords(normalize(clone(x))); }catch(e){ return false; }
 }
 
-var api={normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

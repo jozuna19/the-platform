@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import { closeSheet, today, toast, useStore } from "../data/app";
 import { niceDate } from "../domain/dates";
 import {
-  DIST_M, distMi, goalLabel, hms, paceZones, parseHms, predictSec, rebuildRunPlan, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
+  DIST_M, distMi, goalLabel, hms, paceZones, parseRaceTime, predictSec, raceTimeHint, rebuildRunPlan, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
 } from "../domain/run";
 import { Segmented, Sheet, Stepper } from "../ui/kit";
 
@@ -36,19 +36,20 @@ export function Onboarding() {
   const patch = (next: Partial<typeof f>) => setF((cur) => ({ ...cur, ...next }));
   const races = upcomingRaces(store.db, day);
   const goal = races.find((r) => r.name === f.goalRace);
-  const goalMi = goal ? distMi(goal.dist) : 13.1;
+  const goalMi = goal ? distMi(goal.dist) : 26.2;
 
   const reference = () => {
     if (f.refMode === "strava" && seed.best) {
       const a = seed.best.a;
       return { m: a.mi * 1609.34, sec: a.min * 60, label: a.mi.toFixed(2) + " mi in " + hms(a.min * 60) + " (" + niceDate(a.date) + ")", date: a.date };
     }
-    const sec = parseHms(f.refTime);
+    const sec = parseRaceTime(f.refTime, (DIST_M[f.refDist] || 5000) / 1609.34);
     return sec ? { m: DIST_M[f.refDist], sec, label: f.refDist + " in " + hms(sec), dist: f.refDist, manual: true, date: day } : null;
   };
   const ref = reference();
   const vdot = ref ? vdotFrom(ref.m, ref.sec) : null;
-  const goalSec = f.goalMode === "time" ? parseHms(f.goalTime) : null;
+  // "4:30" for a marathon is 4 h 30 min, not 4 min 30 s
+  const goalSec = f.goalMode === "time" ? parseRaceTime(f.goalTime, goalMi) : null;
 
   const toggleDay = (d: number) => {
     const days = f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d];
@@ -57,8 +58,8 @@ export function Onboarding() {
 
   const next = () => {
     if (step === 0 && !f.goalRace) return toast("Pick a race");
-    if (step === 1 && f.goalMode === "time" && !goalSec) return toast("Enter a time like 2:15:00");
-    if (step === 2 && !ref) return toast("Enter a time like 29:30");
+    if (step === 1 && f.goalMode === "time" && !goalSec) return toast("Enter a goal time like " + raceTimeHint(goalMi));
+    if (step === 2 && !ref) return toast("Enter a time like " + raceTimeHint((DIST_M[f.refDist] || 5000) / 1609.34));
     if (step === 3 && f.days.length < 2) return toast("Pick at least 2 days");
     if (step < TOTAL - 1) return setStep(step + 1);
     store.db.runProfile = {
@@ -93,7 +94,12 @@ export function Onboarding() {
           <h4>What's the goal?</h4>
           {option(f.goalMode === "best", () => patch({ goalMode: "best" }), "My absolute best", "Paces come from your fitness. The plan pushes you.")}
           {option(f.goalMode === "time", () => patch({ goalMode: "time" }), "A target time", "Race-pace workouts are set to this time.")}
-          {f.goalMode === "time" && <input class="mono" inputMode="numeric" aria-label="Goal time" value={f.goalTime} placeholder="2:15:00" onInput={(e) => patch({ goalTime: (e.target as HTMLInputElement).value })} />}
+          {f.goalMode === "time" && (
+            <>
+              <input class="mono" inputMode="numeric" aria-label="Goal time" value={f.goalTime} placeholder={raceTimeHint(goalMi)} onInput={(e) => patch({ goalTime: (e.target as HTMLInputElement).value })} />
+              <p class={"small " + (goalSec ? "muted" : "warn")} role="status">{goalSec ? "Goal " + hms(goalSec) + " · " + hms(goalSec / goalMi) + "/mi" : "Enter hours and minutes, like " + raceTimeHint(goalMi) + "."}</p>
+            </>
+          )}
         </>
       )}
       {step === 2 && (
@@ -107,7 +113,7 @@ export function Onboarding() {
               <select aria-label="Distance" value={f.refDist} onChange={(e) => patch({ refDist: (e.target as HTMLSelectElement).value })}>
                 {Object.keys(DIST_M).map((d) => <option key={d}>{d}</option>)}
               </select>
-              <input class="mono" aria-label="Time" placeholder="mm:ss" value={f.refTime} onInput={(e) => patch({ refTime: (e.target as HTMLInputElement).value })} />
+              <input class="mono" aria-label="Time" placeholder={raceTimeHint((DIST_M[f.refDist] || 5000) / 1609.34)} value={f.refTime} onInput={(e) => patch({ refTime: (e.target as HTMLInputElement).value })} />
             </div>
           )}
           {vdot && <p class="focus small">Predicts 5K <b class="mono">{hms(predictSec(vdot, 5000))}</b> · Half <b class="mono">{hms(predictSec(vdot, 21097.5))}</b> · Marathon <b class="mono">{hms(predictSec(vdot, 42195))}</b></p>}

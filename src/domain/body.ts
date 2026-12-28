@@ -1,8 +1,10 @@
 import type { Health, Doc, Weight } from "../data/types";
 
-export const START_WEIGHT = 247;
+/* about 240 lb now, cutting to 195-200 */
+export const START_WEIGHT = 240;
 export const GOAL_WEIGHT = 195;
-export const RUNGS = [247, 235, 225, 215, 205, 195];
+export const GOAL_RANGE = "195–200";
+export const RUNGS = [240, 230, 220, 210, 200, 195];
 
 /* every weigh-in, oldest first: what he typed, plus Apple Health for the days he didn't */
 export function weighIns(db: Doc, health: Health): Weight[] {

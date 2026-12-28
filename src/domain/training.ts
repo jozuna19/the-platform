@@ -1,5 +1,6 @@
 import type { DayKind, DayLog, Doc, Exercise, Lift, RunType } from "../data/types";
 import type { Store } from "../data/store";
+import { Sync } from "../data/sync";
 import { dowOf } from "./dates";
 
 export interface KindInfo { name: string; short: string; tag: string; focus: string; type?: string; cardio?: boolean; rest?: boolean; note?: string }
@@ -10,10 +11,14 @@ export const DAY_KINDS: Record<DayKind, KindInfo> = {
   legs: { name: "Lower", short: "Lower", type: "lower", tag: "Quads · hams · glutes · calves", focus: "Main lifts stop 2 reps short. Heavy legs from running? Drop a set, not the session." },
   arms: { name: "Shoulders & Arms", short: "Arms", type: "arms", tag: "Delts · biceps · triceps", focus: "Pump work. Moderate loads, full range." },
   full: { name: "Full body", short: "Full", type: "full", tag: "A bit of everything", focus: "One big lift per pattern, then accessories." },
-  soccer: { name: "Soccer", short: "Soccer", cardio: true, tag: "Conditioning", focus: "This is your conditioning. Electrolytes before, hydrate hard.", note: "~2.5 hrs." },
+  /* kept for days logged by older builds; no longer offered */
+  soccer: { name: "Conditioning", short: "Cardio", cardio: true, tag: "Conditioning", focus: "Conditioning session. Electrolytes before, hydrate well." },
   rest: { name: "Rest", short: "Rest", rest: true, tag: "Recovery", focus: "No lifting. Hit protein, get your steps." },
 };
-export const KIND_ORDER: DayKind[] = ["legs", "push", "pull", "arms", "full", "soccer", "rest"];
+export const KIND_ORDER: DayKind[] = ["legs", "push", "pull", "arms", "full", "rest"];
+/* true for a kind this build can draw; a bad import or an older build can leave anything in log[day].kind */
+export const isDayKind = (k: unknown): k is DayKind => typeof k === "string" && Object.prototype.hasOwnProperty.call(DAY_KINDS, k);
+export const isLiftKind = (k: DayKind | null | undefined): k is DayKind => isDayKind(k) && !DAY_KINDS[k].rest && !DAY_KINDS[k].cardio;
 
 /* The weekly split, Monday first. A suggestion: whatever he picks for a day wins. */
 export interface SplitDay { label: string; kind?: DayKind; run?: RunType }
@@ -92,8 +97,11 @@ export const liftKey = (name: string) => { const n = name.trim().toLowerCase(); 
 export function chosenKind(db: Doc, k: string): DayKind | null {
   const e = db.log[k];
   if (!e) return null;
-  if (e.kind) return e.kind;
-  if (e.exercises?.length || e.done || e.finished || e.sets) return LEGACY_KIND[dowOf(k)] ?? null;
+  if (isDayKind(e.kind)) return e.kind; // an unknown kind is ignored, as if none was chosen
+  const legacy = LEGACY_KIND[dowOf(k)] ?? null;
+  // logged exercises make it a lifting day, whatever the old weekday label said
+  if (e.exercises?.length || e.sets) return isLiftKind(legacy) ? legacy : "full";
+  if (e.done || e.finished) return legacy;
   return null;
 }
 export const plannedKind = (db: Doc, k: string): DayKind | null => chosenKind(db, k) ?? SPLIT[dowOf(k)].kind ?? null;
@@ -142,7 +150,7 @@ function materialize(store: Store, k: string): DayLog & { exercises: Exercise[] 
   const db = store.db;
   const s = sessionFor(db, k);
   const e = (db.log[k] ||= {});
-  if (!e.kind && s.kind) e.kind = s.kind;
+  if (!e.kind && isLiftKind(s.kind)) e.kind = s.kind;
   if (!e.exercises?.length) {
     const stamp = store.stamp();
     e.exercises = s.draft ? s.exercises.map((x) => ({ ...x, ts: stamp })) : s.exercises;
@@ -189,38 +197,121 @@ export function bestWeight(db: Doc, name: string): number | null {
   return best;
 }
 
-export function logSet(store: Store, k: string, name: string, wt: number, reps: number): { pr: boolean } {
+/* The sets an exercise's done count stands for, oldest first: the ones its card logged (they carry an
+ * id), or, for older logs, every lift of that name that day when that is not more than were ticked. */
+export function loggedSets(db: Doc, k: string, ex: Exercise): Lift[] {
+  const all = setsOn(db, ex.name, k);
+  if (all.length <= (ex.done || 0)) return all;
+  return all.filter((x) => x.id);
+}
+
+const newSetId = () => "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+/* a second tap on LOG SET this soon after the first is the same tap */
+export const DOUBLE_TAP_MS = 700;
+const lastLog = new WeakMap<object, Map<string, number>>();
+
+export function logSet(store: Store, k: string, name: string, wt: number, reps: number, now = Date.now()): { pr: boolean; ignored?: boolean } {
+  const seen = lastLog.get(store) || new Map<string, number>();
+  lastLog.set(store, seen);
+  const tap = k + "|" + liftKey(name);
+  const prev = seen.get(tap);
+  if (prev !== undefined && now - prev >= 0 && now - prev < DOUBLE_TAP_MS) return { pr: false, ignored: true };
   const e = materialize(store, k);
   const ex = findExercise(e.exercises, name);
   if (!ex) return { pr: false };
+  seen.set(tap, now);
   const best = bestWeight(store.db, ex.name);
-  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts: store.stamp() });
+  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts: store.stamp(), id: newSetId() });
   if (ex.done >= ex.target) ex.target = ex.done + 1;
   ex.done += 1;
   store.save();
   return { pr: best !== null && wt > best };
 }
 
+/* Removes the last set this exercise's card logged on this day: exactly that lift (it carries the set id
+ * logSet gave it), never one logged from the Strength log or by the coach. An untagged lift can't be tied
+ * to the card, so for older checkmarks only the count drops and every lift stays. */
 export function undoSet(store: Store, k: string, name: string) {
   const ex = findExercise(store.db.log[k]?.exercises || [], name);
   if (!ex || ex.done < 1) return;
-  const record = setsOn(store.db, name, k)[ex.done - 1];
+  const tracked = setsOn(store.db, ex.name, k).filter((x) => x.id);
+  const record = tracked[tracked.length - 1];
   ex.done -= 1;
   store.db.log[k].finished = false;
   if (record) store.remove("lifts", (db) => db.lifts, record);
-  else store.save(); // a set ticked without a weight (classic app)
+  else store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
 }
 
-export function addExercise(store: Store, k: string, name: string, scheme = "3 × 10") {
+/* Deletes one lift from the Strength log and keeps that day's workout count in step with it. */
+export function deleteLift(store: Store, record: Lift): boolean {
+  const db = store.db;
+  if (!db.lifts.some((x) => Sync.same(x, record))) return false;
+  const ex = findExercise(db.log[record.d]?.exercises || [], record.lift)
+    || (db.log[record.d]?.exercises || []).find((x) => liftKey(x.name) === liftKey(record.lift));
+  if (ex && ex.done > 0 && loggedSets(db, record.d, ex).some((x) => Sync.same(x, record))) {
+    ex.done -= 1;
+    db.log[record.d].finished = false;
+  }
+  return store.remove("lifts", (d) => d.lifts, record);
+}
+
+/* Changes a logged set's weight or reps. The old record gets a tombstone so other devices drop it too. */
+export function editSet(store: Store, record: Lift, wt: number, reps: number): boolean {
+  if (!isFinite(wt) || !isFinite(reps) || wt < 0 || reps <= 0) return false;
+  const list = store.db.lifts;
+  const i = list.findIndex((x) => Sync.same(x, record));
+  if (i < 0) return false;
+  if (list[i].wt === wt && list[i].reps === reps) return true;
+  Sync.forget(store.db, "lifts", list, i);
+  const next: Lift = { ...list[i], wt, reps, rev: store.stamp() + 1 };
+  list.splice(i, 1, next);
+  store.save();
+  return true;
+}
+
+/* the lifting kind an exercise belongs to, for adding it on a day that isn't a lifting day */
+export function liftingKindFor(name: string, muscles: (n: string) => { primary: string[] }): DayKind {
+  const p = muscles(name).primary;
+  if (p.some((m) => ["quads", "hamstrings", "glutes", "calves"].includes(m))) return "legs";
+  if (p.some((m) => m === "upperChest" || m === "triceps")) return "push";
+  if (p.some((m) => m === "lats" || m === "biceps")) return "pull";
+  if (p.includes("delts")) return "arms";
+  return "full";
+}
+
+/* Adds an exercise. On a run, rest or open day the day first becomes a lifting day (picked from the
+ * exercise), so the exercise always shows up under a real workout type. Returns the day's kind. */
+export function addExercise(store: Store, k: string, name: string, scheme = "3 × 10", kindIfNone?: DayKind): DayKind | null {
+  const db = store.db;
+  if (!isLiftKind(plannedKind(db, k))) {
+    // just this exercise: a whole program would be a surprise on a run or rest day
+    const day = (db.log[k] ||= {});
+    day.kind = isLiftKind(kindIfNone) ? kindIfNone : "full";
+    day.exercises ||= [];
+    if (day.finished === undefined) day.finished = false;
+    if (!findExercise(day.exercises, name)) day.exercises.push({ name, scheme, target: schemeTarget(scheme), done: 0, added: true, ts: store.stamp() });
+    store.save();
+    return day.kind;
+  }
   const e = materialize(store, k);
-  if (findExercise(e.exercises, name)) return;
+  if (findExercise(e.exercises, name)) { store.save(); return e.kind ?? null; }
   e.exercises.push({ name, scheme, target: schemeTarget(scheme), done: 0, added: true, ts: store.stamp() });
   store.save();
+  return e.kind ?? null;
 }
 
-export function removeExercise(store: Store, k: string, name: string) {
+/* Removes an exercise from the day, along with the sets it logged, so the Strength log and the session
+ * never disagree. Returns how many sets went with it. */
+export function removeExercise(store: Store, k: string, name: string): number {
   const record = findExercise(materialize(store, k).exercises, name);
-  if (record) store.remove(`log.${k}.exercises`, (db) => db.log[k]?.exercises, record);
+  if (!record) return 0;
+  const sets = loggedSets(store.db, k, record);
+  for (const x of sets) {
+    const i = store.db.lifts.findIndex((y) => Sync.same(y, x));
+    if (i >= 0) { Sync.forget(store.db, "lifts", store.db.lifts, i); store.db.lifts.splice(i, 1); }
+  }
+  store.remove(`log.${k}.exercises`, (db) => db.log[k]?.exercises, record);
+  return sets.length;
 }
 
 export function repeatLast(store: Store, k: string) {
@@ -242,13 +333,39 @@ export function repeatLast(store: Store, k: string) {
   return added;
 }
 
+/* how many sets are logged on a day: switching its type keeps those exercises */
+export const loggedOn = (db: Doc, k: string) => (db.log[k]?.exercises || []).reduce((a, x) => a + (x.done > 0 ? x.done : 0), 0);
+
+/* Switches a day's type. Exercises with logged sets stay (that work happened); the untouched ones are
+ * replaced by the new type's program, so Push never shows Lower's exercises. */
 export function setKind(store: Store, k: string, kind: DayKind) {
-  store.update((db) => {
-    const e = (db.log[k] ||= {});
-    e.kind = kind;
-    const info = DAY_KINDS[kind];
-    if ((info.rest || info.cardio) && e.exercises && !e.exercises.length) delete e.exercises;
-  });
+  if (!isDayKind(kind)) return;
+  const db = store.db;
+  const before = plannedKind(db, k);
+  const e = (db.log[k] ||= {});
+  const path = `log.${k}.exercises`;
+  const hadSession = Array.isArray(e.exercises) || removedFromDay(db, k);
+  if (before !== kind && hadSession) {
+    const list = e.exercises || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if ((list[i].done || 0) > 0) continue;
+      Sync.forget(db, path, list, i);
+      list.splice(i, 1);
+    }
+    if (isLiftKind(kind)) {
+      const t = store.stamp() + 1; // after the tombstones above, so a same-named exercise can come back
+      for (const x of PROGRAM[kind] || []) {
+        if (findExercise(list, x.name)) continue;
+        list.push({ name: x.name, scheme: x.scheme, target: schemeTarget(x.scheme), done: 0, ts: t });
+      }
+      e.finished = false;
+    }
+    e.exercises = list;
+  }
+  e.kind = kind;
+  const info = DAY_KINDS[kind];
+  if ((info.rest || info.cardio) && e.exercises && !e.exercises.length) delete e.exercises;
+  store.save();
 }
 
 export function toggleCardio(store: Store, k: string) {
