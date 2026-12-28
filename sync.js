@@ -7,7 +7,7 @@
  * `base` is the document this device last saw in the cloud. It tells an edit apart from a
  * stale value when both copies hold the same field.
  */
-(function(root){
+(function(){
 "use strict";
 
 function isObj(x){ return !!x&&typeof x==="object"&&!Array.isArray(x); }
@@ -213,5 +213,5 @@ function isBackup(x){
 
 var api={normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
-else root.PlatformSync=api;
-})(this);
+globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
+})();
