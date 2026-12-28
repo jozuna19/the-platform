@@ -4,6 +4,7 @@ import {
   PerspectiveCamera, Scene, ShaderMaterial, SphereGeometry, TorusGeometry, WebGLRenderer,
 } from "three";
 import gsap from "gsap";
+import { guardContext, type GlGuard, type GlStatus } from "./glContext";
 
 export const RING_COLORS = ["#FF5A2C", "#38BDF8", "#34D399"];
 const RADII = [1.0, 0.8, 0.6];
@@ -31,6 +32,8 @@ export class OrbitScene {
   private restAt = 0;
   private visible = false;
   private observers: { disconnect(): void }[] = [];
+  private guard: GlGuard;
+  private disposed = false;
 
   constructor() {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: true });
@@ -65,8 +68,14 @@ export class OrbitScene {
     this.ticks = new LineBasicMaterial({ color: "#94B4FF", transparent: true, opacity: 0.28 });
     this.rig.add(new LineSegments(geometry, this.ticks));
     this.rig.rotation.x = -0.32;
-    document.addEventListener("visibilitychange", () => (document.hidden ? this.stop() : this.start()));
+    document.addEventListener("visibilitychange", this.onVisibility);
+    /* the rings use only plain geometry and shader materials, which three.js re-uploads by itself */
+    this.guard = guardContext(this.canvas, { lost: () => this.stop(), resumed: () => { this.render(); this.wake(); } });
   }
+
+  get status(): GlStatus { return this.guard.status; }
+  onStatus(fn: (s: GlStatus) => void) { return this.guard.subscribe(fn); }
+  private onVisibility = () => (document.hidden ? this.stop() : this.start());
 
   setTheme(light: boolean) {
     this.ticks.color.set(light ? "#3B5378" : "#94B4FF");
@@ -119,7 +128,7 @@ export class OrbitScene {
     this.rings.forEach((r) => { gsap.killTweensOf(r.value); r.value.p = 0; r.arc.uniforms.uProgress.value = 0; });
   }
 
-  private render() { this.renderer.render(this.scene, this.camera); }
+  private render() { if (this.guard.status === "ok" && !this.disposed) this.renderer.render(this.scene, this.camera); }
   private tick = (t: number) => {
     this.frame = 0;
     /* sways after a change, then eases to rest to spare the battery */
@@ -134,11 +143,27 @@ export class OrbitScene {
     this.start();
   }
   private start() {
-    if (!this.frame && this.visible && !document.hidden) this.frame = requestAnimationFrame(this.tick);
+    if (!this.frame && this.visible && !document.hidden && this.guard.status === "ok" && !this.disposed) this.frame = requestAnimationFrame(this.tick);
   }
   private stop() {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+  }
+
+  /* releases the GPU and every listener; the next orbitScene() call builds a fresh one */
+  dispose() {
+    if (this.disposed) return;
+    this.unmount();
+    this.disposed = true;
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    this.guard.dispose();
+    this.scene.traverse((o) => {
+      const m = o as Mesh;
+      m.geometry?.dispose();
+      (Array.isArray(m.material) ? m.material : m.material ? [m.material] : []).forEach((x) => x.dispose());
+    });
+    this.renderer.dispose();
+    if (shared === this) shared = null;
   }
 }
 

@@ -2,19 +2,29 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05070C">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="The Platform">
 <title>The Platform</title>
+<script>
+  /* Light mode before first paint: page colours, the address bar, and a dark iOS status bar (a translucent
+   * one would draw white text on the light page). Same values as THEME_META in src/ui/themeMeta.ts. */
+  try {
+    if (localStorage.getItem("platform.theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+      document.querySelector('meta[name="theme-color"]').setAttribute("content", "#F4F6FA");
+      document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').setAttribute("content", "default");
+    }
+  } catch (e) {}
+</script>
+<!-- Webfonts load without blocking the first paint; offline or slow, the system stack in --sans/--mono is used -->
 <link rel="preconnect" href="https://api.fontshare.com">
 <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
-<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap">
-<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=jet-brains-mono@400,500,700&display=swap">
-<script>
-  try { if (localStorage.getItem("platform.theme") === "light") document.documentElement.dataset.theme = "light"; } catch (e) {}
-</script>
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&f[]=jet-brains-mono@400,500,700&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&f[]=jet-brains-mono@400,500,700&display=swap"></noscript>
 </head>
 <body>
 <div id="app"></div>

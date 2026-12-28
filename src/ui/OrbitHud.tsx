@@ -10,18 +10,21 @@ const SVG_R = [88, 70, 52];
 export function OrbitHud({ pillars, onPick }: { pillars: Pillar[]; onPick: (key: Pillar["key"]) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<OrbitScene | null>(null);
+  const [gl, setGl] = useState<"ok" | "lost">("ok");
   const mode = useAtom(theme);
 
   useEffect(() => {
-    let live = true, mounted: OrbitScene | null = null;
+    let live = true, mounted: OrbitScene | null = null, offStatus = () => {};
     void import("../three/OrbitScene").then(({ orbitScene }) => {
-      if (!live) return;
+      if (!live || !host.current) return;
       mounted = orbitScene();
       if (!mounted) return;
-      mounted.mount(host.current!);
+      mounted.mount(host.current);
       setScene(mounted);
+      setGl(mounted.status);
+      offStatus = mounted.onStatus((s) => live && setGl(s));
     }).catch(() => {});
-    return () => { live = false; mounted?.unmount(); };
+    return () => { live = false; offStatus(); mounted?.unmount(); };
   }, []);
   useEffect(() => scene?.set(pillars.map((p) => p.progress)), [scene, pillars.map((p) => p.progress.toFixed(3)).join()]);
   useEffect(() => scene?.setTheme(mode === "light"), [scene, mode]);
@@ -31,8 +34,9 @@ export function OrbitHud({ pillars, onPick }: { pillars: Pillar[]; onPick: (key:
 
   return (
     <div class="hud">
-      <div class="hud-rings" ref={host}>
-        {!scene && (
+      {/* the SVG rings stand in until WebGL loads, and while a lost GPU context is being restored */}
+      <div class="hud-rings" ref={host} data-gl={gl}>
+        {(!scene || gl === "lost") && (
           <svg viewBox="-100 -100 200 200" class="hud-svg">
             {pillars.map((p, i) => (
               <g key={p.key} data-pillar={p.key}>

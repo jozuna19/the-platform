@@ -6,7 +6,7 @@ import { pillars, type Pillar } from "../domain/pillars";
 import { fmtPace, goalRace, MARATHON_DAY, paceFor, planDone, planFor, planLabel, curZones, RUN_TYPE, runsOn, splitRun } from "../domain/run";
 import { chosenKind, DAY_KINDS, isDayDone, plannedKind, sessionFor, setsSummary } from "../domain/training";
 import { useAtom } from "../ui/atom";
-import { BodyModel } from "../ui/BodyModel";
+import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
 import { Card, Stat } from "../ui/kit";
 import { OrbitHud } from "../ui/OrbitHud";
@@ -112,27 +112,30 @@ export function Today() {
     goTab(key === "fuel" ? "fuel" : list[0].label === "Run" ? "run" : "train");
   };
   const kind = chosenKind(store.db, day) ?? plannedKind(store.db, day);
+  const [mapOpen, toggleMap] = useMapOpen("today", false);
+  /* today's session leads, then the compact telemetry hero, so the next action and the pillars sit above the fold on a phone */
   return (
     <div class="view view-today">
       <div class="col">
         <WeekStrip />
         <Countdown day={now} />
+        <Sessions day={day} />
+        <Card class="hud-card" brackets title="Orbital telemetry" right={<span class="muted small">{day === now ? "live" : niceDate(day)}</span>}>
+          <OrbitHud pillars={list} onPick={pick} />
+        </Card>
         {!store.connected() && (
           <Card title="Cloud sync is off">
             <p class="muted small">Connect to sync across devices and turn on the coach, Strava and Apple Health.</p>
             <button class="btn full" onClick={() => openSheet("settings")}>Connect</button>
           </Card>
         )}
-        <Card class="hud-card" brackets title="Orbital telemetry" right={<span class="muted small">{day === now ? "live" : niceDate(day)}</span>}>
-          <OrbitHud pillars={list} onPick={pick} />
-        </Card>
-        <Sessions day={day} />
         {day === now && <CoachCardView />}
         {day === now && <ReadinessCard />}
       </div>
       <div class="col">
-        <Card title={"Muscle map · " + (kind ? DAY_KINDS[kind].name : planFor(store.db, day) ? "Run" : "Open")} brackets class="model-card">
-          <BodyModel highlight={dayHighlight(store, day)} day={day} />
+        <Card title={"Muscle map · " + (kind ? DAY_KINDS[kind].name : planFor(store.db, day) ? "Run" : "Open")} brackets class="model-card"
+          right={<MapToggle open={mapOpen} onToggle={toggleMap} controls="today-map" />}>
+          <BodyModel highlight={dayHighlight(store, day)} day={day} collapsed={!mapOpen} id="today-map" />
         </Card>
         <WeightCard day={day} />
         <div id="health"><HealthCard day={day} /></div>

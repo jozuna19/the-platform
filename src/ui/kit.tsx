@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { closeSheet } from "../data/app";
+import { attachSwipe, dialogCount, openDialog } from "./dialog";
 import { Icon } from "./icons";
 import { stepperValue } from "./input";
 
@@ -24,25 +25,29 @@ export function Sheet({ title, sub, children, full, actions, onClose = closeShee
   title: string; sub?: string; children: ComponentChildren; full?: boolean; actions?: ComponentChildren; onClose?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const head = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const id = useId();
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
     document.documentElement.classList.add("locked");
-    ref.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
+    const release = openDialog(ref.current!, () => close.current());
+    const unswipe = attachSwipe(head.current!, ref.current!, () => close.current());
     return () => {
-      window.removeEventListener("keydown", onKey);
-      document.documentElement.classList.remove("locked");
-      before?.focus?.();
+      unswipe();
+      release();
+      if (!dialogCount()) document.documentElement.classList.remove("locked");
     };
   }, []);
   return (
     <div class={"scrim" + (full ? " full" : "")} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class={"sheet" + (full ? " sheet-full" : "")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
-        <header class="sheet-head">
+      <div class={"sheet" + (full ? " sheet-full" : "")} role="dialog" aria-modal="true" aria-labelledby={id + "-t"} aria-describedby={sub ? id + "-s" : undefined}
+        tabIndex={-1} ref={ref}>
+        <header class="sheet-head" ref={head}>
+          <span class="sheet-grab" aria-hidden="true" />
           <div>
-            <h3>{title}</h3>
-            {sub && <small class="muted">{sub}</small>}
+            <h3 id={id + "-t"}>{title}</h3>
+            {sub && <small class="muted" id={id + "-s"}>{sub}</small>}
           </div>
           <div class="row gap">
             {actions}

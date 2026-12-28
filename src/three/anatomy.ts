@@ -34,6 +34,10 @@ blob([0, 1.33, -0.008], [0.152, 0.17, 0.102]);
 limb([-0.16, 1.445, -0.006], [0.16, 1.445, -0.006], 0.052, 0.052);
 blob([0, 1.14, -0.004], [0.108, 0.17, 0.078]);
 blob([0, 0.955, -0.008], [0.14, 0.1, 0.092]);
+/* mid-back, between the shoulder blades and the lumbar strips: sits just under the skin so the lat
+ * group covers the spine continuously (without it the centre of the back was unlabelled and rendered
+ * as a dark hole whenever the lats were lit) */
+blob([0, 1.275, -0.08], [0.048, 0.165, 0.022], "lats", 0, 0.01);
 
 mirror((s) => {
   blob([s * 0.079, 1.366, 0.067], [0.094, 0.063, 0.043], "upperChest", s * 0.2);

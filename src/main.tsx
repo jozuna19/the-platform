@@ -1,10 +1,14 @@
 import { render } from "preact";
 import { App } from "./App";
-import { boot } from "./data/app";
+import { boot, pwa } from "./data/app";
 import "./styles.css";
 
 boot();
 render(<App />, document.getElementById("app")!);
 
-/* the classic app registered an empty worker; nothing here needs one */
-void navigator.serviceWorker?.getRegistrations().then((list) => list.forEach((r) => void r.unregister()));
+/* offline app shell (sw.js); the dev server serves sources, so only production builds register it */
+if (import.meta.env.PROD) {
+  const register = () => void pwa.register();
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
+}
