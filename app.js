@@ -89,7 +89,7 @@ function pullHealth(){
   if(!cfg.url||!cfg.tok) return;
   fetch(cfg.url.replace(/\/$/,"")+"/health",{headers:{"Authorization":"Bearer "+cfg.tok}})
    .then(function(r){return r.ok?r.json():null;})
-   .then(function(h){ if(h){ HEALTH=h; drawHealthStats(); drawRuns(); if(document.getElementById("v-food").classList.contains("on")) drawFood(); } })
+   .then(function(h){ if(h){ HEALTH=h; drawHealthStats(); drawRuns(); drawWeight(); drawHome(); if(document.getElementById("v-food").classList.contains("on")) drawFood(); } })
    .catch(function(){});
 }
 function push(){
@@ -432,8 +432,14 @@ function drawRuns(){
 }
 
 /* ---------- BODY: weight trend + waist ---------- */
+// Every weigh-in, oldest first: what he typed, plus Apple Health for the days he didn't.
+function weighIns(){
+  var typed={}; db.weights.forEach(function(x){typed[x.d]=1;});
+  var health=Object.keys(HEALTH).filter(function(d){return !typed[d]&&HEALTH[d].body&&HEALTH[d].body.weightLb;}).map(function(d){return {d:d,v:HEALTH[d].body.weightLb};});
+  return db.weights.concat(health).sort(function(a,b){return a.d<b.d?-1:1;});
+}
 function drawWeight(){
-  var w=db.weights.slice().sort(function(a,b){return a.d<b.d?-1:1;});
+  var w=weighIns();
   var cur=w.length?w[w.length-1].v:null;
   document.getElementById("wNow").textContent=cur!==null?cur.toFixed(1):"—";
   var last7=w.slice(-7),avg=last7.length?last7.reduce(function(a,x){return a+x.v;},0)/last7.length:null;
@@ -1043,7 +1049,7 @@ function weekStats(){
     if(arr.length){logged++; arr.forEach(function(x){cal+=x.cal||0;p+=x.protein||0;c+=x.carbs||0;f+=x.fat||0;fib+=x.fiber||0;});}
     var dow=new Date(k+"T12:00:00").getDay(); if(isDayDone(k,dow))workouts++;
   });
-  var w=db.weights.slice().sort(function(a,b){return a.d<b.d?-1:1;});
+  var w=weighIns();
   var wk=w.filter(function(x){return days.indexOf(x.d)>=0;});
   var wChange=wk.length>=2?(wk[wk.length-1].v-wk[0].v):null;
   var n=logged||1;
@@ -1786,9 +1792,15 @@ function drawRun(){
 /* ---------- RUN DETAIL: every bit of Strava + Apple Health data for one run ---------- */
 var RD_CACHE={};
 function fmtSec(s){ s=Math.round(s||0); var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60; return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(x).padStart(2,"0"); }
-function appleMatch(date,startIso){ var day=HEALTH[date]||{}; var t0=startIso?new Date(startIso).getTime():0; var best=null;
-  (day.workouts||[]).forEach(function(w){ var tp=(w.type||"").toLowerCase(); if(tp.indexOf("run")<0&&tp.indexOf("jog")<0)return; var tw=w.start?new Date(w.start).getTime():0; var dt=Math.abs(tw-t0); if(!best||dt<best.dt)best={w:w,dt:dt}; });
+// Clock time on the wall, in ms. Strava's local start ends in a misleading "Z", and Safari can't parse
+// Health Auto Export's "2026-12-28 07:00:00 -0500", so compare the digits instead of the instants.
+function wallTime(s){ var m=/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(s||""); return m?Date.UTC(+m[1],m[2]-1,+m[3],+m[4],+m[5]):NaN; }
+function healthWallTime(s){ if(!/Z$/.test(s||""))return wallTime(s); var d=new Date(s); return d.getTime()-d.getTimezoneOffset()*60000; }
+function appleMatch(date,startIso){ var day=HEALTH[date]||{}; var t0=wallTime(startIso); var best=null;
+  (day.workouts||[]).forEach(function(w){ var tp=(w.type||"").toLowerCase(); if(tp.indexOf("run")<0&&tp.indexOf("jog")<0)return; var dt=Math.abs(healthWallTime(w.start)-t0); if(!isNaN(dt)&&(!best||dt<best.dt))best={w:w,dt:dt}; });
   return (best&&best.dt<45*60000)?best.w:null; }
+// Health Auto Export sends a number, {qty,units}, or a list of samples.
+function hq(x){ var n=parseFloat(x&&x.qty!=null?x.qty:x); return isNaN(n)||Array.isArray(x)?null:n; }
 function openRunDetail(id){
   var el=document.getElementById("runDetail"); if(!el)return;
   el.classList.add("on"); el.setAttribute("aria-hidden","false");
@@ -1827,8 +1839,8 @@ function renderRunDetail(d){
      (d.avgTempC!=null?tile(Math.round(d.avgTempC*9/5+32)+"°","temp"):"")+(d.perceivedExertion!=null?tile(d.perceivedExertion+"/10","RPE"):"")+(d.prs?tile(d.prs,"PRs"):"")+'</div>';
   if(d.description) h+='<div class="focus" style="margin-bottom:12px">'+esc(d.description)+'</div>';
   var aw=appleMatch(d.date,d.start);
-  if(aw){ var r=aw.raw||{}; var hrA=(r.heartRate&&(r.heartRate.avg||r.heartRate.average))||r.heartRateAverage||r.avgHeartRate||null, hrM=(r.heartRate&&r.heartRate.max)||r.heartRateMaximum||r.maxHeartRate||null;
-    h+='<div class="focus" style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px"><b>⌚ Apple Health:</b> <span>'+aw.kcal+' kcal active</span>'+(aw.min?'<span>'+aw.min+' min</span>':'')+(aw.mi!=null?'<span>'+aw.mi+' mi</span>':'')+(hrA?'<span>♥ '+Math.round(+hrA)+(hrM?' / '+Math.round(+hrM):'')+'</span>':'')+(r.stepCount?'<span>'+Math.round(+(r.stepCount.qty||r.stepCount))+' steps</span>':'')+(r.elevationUp?'<span>↑ '+Math.round(+(r.elevationUp.qty||r.elevationUp))+' '+esc(r.elevationUp.units||"")+'</span>':'')+'</div>'; }
+  if(aw){ var r=aw.raw||{}, hr0=r.heartRate||{}; var hrA=hq(hr0.avg)||hq(hr0.average)||hq(r.avgHeartRate)||hq(r.heartRateAverage), hrM=hq(hr0.max)||hq(r.maxHeartRate)||hq(r.heartRateMaximum), steps=hq(r.stepCount), up=hq(r.elevationUp);
+    h+='<div class="focus" style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px"><b>⌚ Apple Health:</b> <span>'+aw.kcal+' kcal active</span>'+(aw.min?'<span>'+aw.min+' min</span>':'')+(aw.mi!=null?'<span>'+aw.mi+' mi</span>':'')+(hrA?'<span>♥ '+Math.round(hrA)+(hrM?' / '+Math.round(hrM):'')+'</span>':'')+(steps?'<span>'+Math.round(steps)+' steps</span>':'')+(up?'<span>↑ '+Math.round(up)+' '+esc(r.elevationUp.units||"")+'</span>':'')+'</div>'; }
   if(st.distance&&st.distance.length>10){
     var N=220, xs=downsample(st.distance.map(function(m){return m/1609.34;}),N);
     if(st.velocity_smooth){ var pace=downsample(st.velocity_smooth.map(function(v){return v>0.3?Math.min(1200,Math.max(240,1609.34/v)):1200;}),N);
@@ -1887,7 +1899,7 @@ function drawHome(){
   var cc=(db.coachToday||{})[k];
   var goal=racesAll().filter(function(r){return r.goal;})[0];
   // weight
-  var w=db.weights.slice().sort(function(a,b){return a.d<b.d?-1:1;}), cur=w.length?w[w.length-1].v:null;
+  var w=weighIns(), cur=w.length?w[w.length-1].v:null;
   var wV=cur!==null?(cur.toFixed(1)+" lb · goal 195"):"No weigh-in yet";
   var streak=foodStreak();
   var hStats=[];
@@ -1971,7 +1983,7 @@ function coachContext(){
   var k=iso(TODAY), tg=targets(k), tot=dayTotals(k);
   var hd=HEALTH[k]||{}; var burned=Math.round(hd.kcalToday||0);
   var eatBack=!!db.settings.eatBack, calTarget=tg.cal+(eatBack?burned:0);
-  var w=db.weights.slice().sort(function(a,b){return a.d<b.d?-1:1;});
+  var w=weighIns();
   var curWeight=w.length?w[w.length-1].v:START;
   // lifting is freeform: what he picked + logged today, and what he actually trained recently
   var li=dayInfo(k), le=db.log[k]||{};
@@ -2048,7 +2060,7 @@ function drawCoachStrip(){
   var k=iso(TODAY), tg=targets(k), tot=dayTotals(k);
   var hd=HEALTH[k]||{}, burned=Math.round(hd.kcalToday||0), eatBack=!!db.settings.eatBack;
   var calLeft=(tg.cal+(eatBack?burned:0))-Math.round(tot.cal), pLeft=tg.p-Math.round(tot.p);
-  var w=db.weights.slice().sort(function(a,b){return a.d<b.d?-1:1;}), cur=w.length?w[w.length-1].v:null;
+  var w=weighIns(), cur=w.length?w[w.length-1].v:null;
   function cs(v,l){return '<div class="cs"><div class="v">'+v+'</div><div class="l">'+l+'</div></div>';}
   el.innerHTML=cs(calLeft,"cal left")+cs((pLeft>0?pLeft:"✓"),"protein left")+cs(Math.round(burned),"burned")+(cur!==null?cs(cur.toFixed(1),"weight"):"");
 }
@@ -2266,7 +2278,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=49; // bump this + version.json + ?v= on every release
+var APPVER=50; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})

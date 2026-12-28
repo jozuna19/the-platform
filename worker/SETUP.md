@@ -41,6 +41,35 @@ curl -s -X POST "$API/ai/parse" -H "Authorization: Bearer $TOK" -H 'Content-Type
 ```
 The last call should return structured food items with calories + protein.
 
+## 6. Apple Health with Health Auto Export  (YOU, on the iPhone)
+
+REST API automations need the app's Premium purchase. How the data merges is in
+[HEALTH.md](HEALTH.md).
+
+Make two automations, one with data type **Health Metrics** and one with **Workouts**.
+Both use:
+
+| Setting | Value |
+| --- | --- |
+| Automation type | REST API |
+| URL | `https://the-platform-api.<subdomain>.workers.dev/health` |
+| HTTP header | `Authorization` = `Bearer <your APP_TOKEN>` |
+| Export format | JSON, Version 2 |
+| Date range | Default (yesterday and today) |
+| Batch requests | Off |
+| Sync frequency | every 1 hour |
+
+- **Health Metrics:** turn **Summarize Data** on, group by **Day**. Select step count, active
+  energy, apple exercise time, walking + running distance, heart rate variability, resting
+  heart rate, sleep analysis, VO2 max, respiratory rate, and weight & body mass.
+- **Workouts:** include workout metrics, leave route data off.
+
+Then run **Manual Upload** on each for the last 30 days. Exports only run while the phone is
+unlocked, and iOS may delay them.
+
+If you were syncing from another app (such as the Swift wrapper), turn that off so two
+senders don't feed the same days.
+
 ## Security notes
 - Your Anthropic key lives ONLY as a Worker secret. It is never in the repo,
   never in the app's code, never sent to your phone. The phone calls the Worker;

@@ -7,6 +7,8 @@
  *   POST /ai/parse   -> { text } -> parses a spoken/typed food entry into
  *                       structured items via Anthropic (key stays server-side)
  *   POST /ai/today   -> today's run-coach card (headline + why + call) from live data
+ *   GET  /health     -> Apple Health data by day
+ *   POST /health     -> merge a Health Auto Export or Shortcut push (see worker/HEALTH.md)
  *
  * Strava (tokens live ONLY in KV, never on the phone):
  *   POST /strava/connect     -> { url } to send the browser to (state nonce stored in KV)
@@ -20,8 +22,11 @@
  * Secrets: ELEVENLABS_API_KEY (voice). Vars (wrangler.toml): ALLOWED_ORIGIN, AI_MODEL, COACH_MODEL (optional), STRAVA_CLIENT_ID, APP_URL
  */
 
+import { HEALTH_KEY, HealthStore } from "./health.js";
+
+export { HealthStore };
+
 const STATE_KEY = "state:john";
-const HEALTH_KEY = "health:john"; // separate store: Shortcut writes, app only reads
 const BRAIN_KEY = "brain:john";   // Rocky's coach-brain (markdown pushed from John's Mac; injected into every coach call, prompt-cached)
 const STRAVA_KEY = "strava:john"; // OAuth tokens (access/refresh/expires_at)
 const STRAVA_ACTS = "strava:acts"; // short-lived cache of normalized activities
@@ -654,129 +659,11 @@ Return ONLY JSON: {"suggestions":[{"name":string,"scheme":"3 × 10","why":"short
       }
       if (url.pathname === "/health" && request.method === "POST") {
         // Apple Health push. Own KV key so the app's /state sync can't overwrite it.
-        // Accepts EITHER Health Auto Export's format {data:{workouts:[...],metrics:[...]}}
-        // OR a simple {date,kcalToday,workout} shape (iOS Shortcut). Numbers may be strings.
-        const body = await request.json();
-        const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
-        const raw = await env.PLATFORM_STATE.get(HEALTH_KEY);
-        const hs = raw ? JSON.parse(raw) : {};
-        const getDay = (d) => hs[d] || (hs[d] = { kcalToday: 0, workouts: [] });
-        const today = new Date().toISOString().slice(0, 10);
-        let touched = 0;
-
-        if (body.data && (Array.isArray(body.data.workouts) || Array.isArray(body.data.metrics))) {
-          // Health Auto Export
-          (body.data.workouts || []).forEach((w) => {
-            const date = String(w.start || w.end || today).slice(0, 10);
-            const day = getDay(date);
-            const id = String(w.id || ((w.name || "") + (w.start || "")));
-            if (day.workouts.some((x) => x.id === id)) return; // dedupe re-sends
-            const ae = w.activeEnergyBurned || w.activeEnergy || {};
-            const dist = w.distance || w.totalDistance || w.walkingRunningDistance || null;
-            const distMi = dist == null ? null : (num(dist.qty != null ? dist.qty : dist));
-            // keep EVERYTHING Health Auto Export sends about the workout (avg/max HR, steps, elevation, speed, weather...),
-            // minus per-sample arrays (route, heartRateData...) so the store stays small.
-            const slim = (v, depth) => { if (Array.isArray(v)) return v.length > 24 ? undefined : v.map((x) => slim(x, (depth || 0) + 1)).filter((x) => x !== undefined);
-              if (v && typeof v === "object") { if ((depth || 0) > 3) return undefined; const o = {}; Object.keys(v).forEach((k) => { const s = slim(v[k], (depth || 0) + 1); if (s !== undefined) o[k] = s; }); return o; } return v; };
-            day.workouts.push({
-              id: id,
-              type: String(w.name || "Workout").slice(0, 40),
-              kcal: Math.round(num(ae.qty) || num(w.totalEnergy && w.totalEnergy.qty) || 0),
-              min: Math.round((num(w.duration) || 0) / 60),
-              mi: distMi != null ? Math.round(distMi * 100) / 100 : null,
-              start: String(w.start || w.end || date),
-              end: w.end ? String(w.end) : null,
-              raw: slim(w, 0),
-              ts: Date.now()
-            });
-            touched++;
-          });
-          // daily metrics (steps, Move cal, exercise min, distance).
-          // HAE sends per-sample points, and incremental syncs send only NEW samples.
-          // So we DEDUPE by each sample's own timestamp and SUM the unique ones:
-          // - accumulates across delta pushes (fixes "stale/low numbers")
-          // - a re-sent sample overwrites the same key, so no double-counting.
-          const touchedDays = {};
-          (body.data.metrics || []).forEach((m) => {
-            const name = String(m.name || "").toLowerCase();
-            let key = null;
-            if (name === "step_count") key = "steps";
-            else if (name === "active_energy") key = "move";
-            else if (name === "apple_exercise_time") key = "exerciseMin";
-            else if (name === "walking_running_distance") key = "distanceMi";
-            const REC = { heart_rate_variability: "hrv", resting_heart_rate: "rhr", vo2_max: "vo2", respiratory_rate: "resp", walking_heart_rate_average: "walkHr" };
-            if (REC[name] || name === "sleep_analysis") {
-              // recovery metrics: AVERAGE per day (not summed). Sleep: HAE aggregates per night; credit the night to the wake-up date.
-              (m.data || []).forEach((pt, idx) => {
-                const stamp = String(pt.date || pt.sleepEnd || pt.endDate || pt.start || "");
-                const date = (stamp || today).slice(0, 10); const day = getDay(date);
-                day.rsamples = day.rsamples || {};
-                if (name === "sleep_analysis") {
-                  const asleep = num(pt.totalSleep != null ? pt.totalSleep : (pt.asleep != null ? pt.asleep : pt.qty));
-                  if (asleep === null) return;
-                  day.rsamples.sleep = { asleep: asleep, deep: num(pt.deep), rem: num(pt.rem), core: num(pt.core), awake: num(pt.awake), inBed: num(pt.inBed) };
-                } else {
-                  const q = num(pt.qty != null ? pt.qty : pt.Avg); if (q === null) return;
-                  const k = REC[name]; day.rsamples[k] = day.rsamples[k] || {}; day.rsamples[k][stamp || (k + idx)] = q;
-                }
-                const rec = {}; Object.keys(day.rsamples).forEach((k) => {
-                  if (k === "sleep") { rec.sleepHrs = day.rsamples.sleep.asleep; rec.sleep = day.rsamples.sleep; return; }
-                  const vals = Object.values(day.rsamples[k]); if (!vals.length) return;
-                  rec[k] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10;
-                });
-                day.recovery = rec; day.updated = Date.now();
-              });
-              return;
-            }
-            if (!key) return;
-            (m.data || []).forEach((pt, idx) => {
-              const q = num(pt.qty); if (q === null) return;
-              const stamp = String(pt.date || pt.start || "");
-              const date = (stamp || today).slice(0, 10);
-              const day = getDay(date);
-              day.samples = day.samples || {};
-              day.samples[key] = day.samples[key] || {};
-              day.samples[key][stamp || (key + idx)] = q; // upsert by sample timestamp
-              touchedDays[date] = true;
-            });
-          });
-          // recompute each touched day's metric totals from its unique samples
-          Object.keys(touchedDays).forEach((date) => {
-            const day = getDay(date); day.metrics = day.metrics || {};
-            Object.keys(day.samples || {}).forEach((key) => {
-              let s = 0; const bag = day.samples[key];
-              Object.keys(bag).forEach((id) => { s += bag[id]; });
-              day.metrics[key] = s;
-            });
-            day.updated = Date.now();
-          });
-          // prune sample bags older than 4 days to keep the store small
-          const cut = new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10);
-          Object.keys(hs).forEach((d) => { if (d < cut && hs[d]) delete hs[d].samples; });
-          // exercise calories for the day = sum of that day's workout kcal (MFP-style)
-          Object.keys(hs).forEach((d) => {
-            hs[d].kcalToday = (hs[d].workouts || []).reduce((a, x) => a + (x.kcal || 0), 0);
-          });
-        } else {
-          // simple Shortcut shape
-          const date = (body.date || today).slice(0, 10);
-          const day = getDay(date);
-          const kt = num(body.kcalToday);
-          if (kt !== null) day.kcalToday = Math.round(kt);
-          if (body.workout && (body.workout.type || body.workout.kcal != null)) {
-            day.workouts.push({
-              id: String(body.workout.id || (Date.now())),
-              type: String(body.workout.type || "Workout").slice(0, 40),
-              kcal: Math.round(num(body.workout.kcal) || 0),
-              min: Math.round(num(body.workout.min) || 0),
-              ts: Date.now()
-            });
-          }
-          day.updated = Date.now();
-          touched = 1;
-        }
-        await env.PLATFORM_STATE.put(HEALTH_KEY, JSON.stringify(hs));
-        return json({ ok: true, imported: touched }, 200, env);
+        // Accepts Health Auto Export's {data:{workouts:[...],metrics:[...]}} or a simple
+        // {date,kcalToday,workout} shape (iOS Shortcut). One writer at a time, see health.js.
+        const store = env.HEALTH_STORE.get(env.HEALTH_STORE.idFromName("john"));
+        const r = await store.fetch("https://health-store/", { method: "POST", headers: request.headers, body: await request.text() });
+        return json(await r.json(), r.status, env);
       }
       return json({ error: "not found" }, 404, env);
     } catch (e) {
