@@ -15,11 +15,16 @@
  * - A tab runs the release its HTML says it is (the build writes <meta name="platform-release"> into
  *   index.html), not the release of the worker that fetched it: network first means an older worker can
  *   hand a tab a newer deploy's page.
- * - A hashed file fetched at runtime is filed under the release of the tab that asked for it.
+ * - A hashed file fetched at runtime is filed under the release of the tab that asked for it. One served
+ *   from another release's cache (unchanged between deploys) is copied there too.
  * - A tab the worker knows nothing about (opened before this worker, a hard reload, a page with no release
  *   tag) might need anything, so nothing is deleted while it is open.
  * - Nothing is deleted while a newer worker is installing or waiting for the update bar: its precache has
  *   no tab yet, and which release it is can't be told from here. Its own activation tidies up.
+ * - Nothing is deleted while a tab runs a release with no complete precache here (its page came through an
+ *   older worker and its own worker never finished installing): files it has yet to ask for, like the lazy
+ *   3D module, may exist only in an older release's cache, unchanged between the two deploys. A release's
+ *   precache counts as complete once its install wrote the PRECACHED marker after downloading every file.
  * Tidying runs on activate and on every page load, so closed tabs stop holding releases on the next visit.
  *
  * Works from any base path: everything resolves against this file's own directory (the registration scope),
@@ -52,6 +57,7 @@ const OFFLINE_PAGE = "<!doctype html><meta charset=utf-8><meta name=viewport con
 
 const abs = (path) => new URL(path, BASE).href;
 const TAB = abs("__platform/tab/");
+const PRECACHED = abs("__platform/precached"); // written into a release's shell once all of it downloaded
 const releaseOf = (name) => { const m = /^platform-(?:shell|runtime|assets)-(.+)$/.exec(name); return m ? m[1] : null; };
 const keyOf = (request) => { const u = new URL(request.url); u.search = ""; u.hash = ""; return u.href; };
 
@@ -65,7 +71,7 @@ function strategy(request) {
   if (url.origin !== BASE.origin) return FONT_HOSTS.includes(url.hostname) ? "font" : null;
   if (!url.pathname.startsWith(BASE.pathname)) return null;
   const path = url.pathname.slice(BASE.pathname.length);
-  if (path === "sw.js" || path === "version.json") return null;
+  if (path === "sw.js" || path === "version.json" || path.startsWith("__platform/")) return null; // the worker's own records
   if (request.mode === "navigate") return "page";
   if (request.cache === "no-store") return null;
   if (HASHED.test(url.pathname)) return "asset";
@@ -143,9 +149,17 @@ async function tidy(opening) {
   const reg = self.registration;
   if (reg && (reg.installing || reg.waiting)) return; // a newer release's precache has no tab yet
   if ([...open].some((id) => !running.has(id))) return; // a tab we know nothing about might need anything
+  for (const release of new Set(running.values())) {
+    if (release !== BUILD.version && !(await precached(release))) return; // may still need older releases' files
+  }
   const pinned = new Set([BUILD.version, ...running.values()]);
   const retired = names.filter((n) => n.startsWith(PREFIX) && !KEEP.includes(n) && !pinned.has(releaseOf(n)));
   await Promise.all(retired.map((n) => caches.delete(n)));
+}
+/* did this release's worker finish its precache here? (caches.has first, so checking never creates a cache) */
+async function precached(release) {
+  const name = shellOf(release);
+  return (await caches.has(name)) && !!(await (await caches.open(name)).match(PRECACHED));
 }
 const tidyQuietly = (opening) => tidy(opening).catch(() => { /* keeping too much is the safe failure */ });
 
@@ -179,9 +193,28 @@ async function page(request, event) {
   return response;
 }
 
+/* is this file in one of a release's own caches? (caches.has first, so checking never creates a cache) */
+async function keptBy(release, request) {
+  for (const name of [shellOf(release), runtimeOf(release), assetsOf(release)]) {
+    if ((await caches.has(name)) && (await (await caches.open(name)).match(request))) return true;
+  }
+  return false;
+}
+
 async function asset(request, event) {
   const hit = await caches.match(request);
-  if (hit) return hit;
+  if (hit) {
+    /* An unchanged file can be shared by two releases yet stored only by the older one. Keep a copy for the
+     * tab's release too, or retiring the older release would take it from a tab that still runs it. */
+    const copy = hit.clone();
+    const keep = tabRelease(event && event.clientId).then(async (r) => {
+      const release = r || BUILD.version;
+      if (!(await keptBy(release, request))) await put(assetsOf(release), request, copy);
+    }).catch(() => { /* serving it is what matters */ });
+    if (event && event.waitUntil) event.waitUntil(keep);
+    else await keep;
+    return hit;
+  }
   const response = await fetch(request);
   if (storable(response)) {
     /* filed under the release of the tab that asked, so it lives exactly as long as that release is kept.
@@ -224,6 +257,7 @@ self.addEventListener("install", (event) => {
     const files = ["./", ...BUILD.files.filter((f) => f !== "./")];
     if (BUILD.files.length) await cache.addAll(files.map((f) => new Request(abs(f), { cache: "reload" })));
     else await cache.add(new Request(abs("./"), { cache: "reload" })).catch(() => {}); // classic app: best effort
+    await cache.put(PRECACHED, new Response(BUILD.version)); // only after every file arrived (see tidy)
     /* an older worker's tidying could not tell this precache from a retired one; if it went, fail the
      * install (the browser retries later) rather than wait with an empty shell */
     if (!(await caches.has(SHELL))) throw new Error("precache was removed while installing");

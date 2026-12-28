@@ -135,13 +135,22 @@ describe("install and activate", () => {
     const sw = built();
     await sw.lifecycle("install");
     const shell = await sw.caches.open("platform-shell-61-test");
-    expect((await shell.keys()).map((k) => k.url).sort()).toEqual(FILES.map((f) => new URL(f, SCOPE).href).sort());
+    const keys = (await shell.keys()).map((k) => k.url);
+    expect(keys.filter((u) => !u.includes("/__platform/")).sort()).toEqual(FILES.map((f) => new URL(f, SCOPE).href).sort());
+    expect(await (await shell.match(SCOPE + "__platform/precached"))!.text()).toBe("61-test"); // marked complete last
     expect(sw.net.calls.every((r) => r.cache === "reload")).toBe(true);
   });
-  test("a file that fails to download fails the install (it is retried later)", async () => {
+  test("a file that fails to download fails the install (it is retried later) and leaves the precache unmarked", async () => {
     const sw = built();
     sw.net.routes.set(SCOPE + "assets/index-AbCdEf12.js", () => new Response("", { status: 500 }));
     await expect(sw.lifecycle("install")).rejects.toThrow();
+    expect(await (await sw.caches.open("platform-shell-61-test")).match(SCOPE + "__platform/precached")).toBeUndefined();
+  });
+  test("the worker's own records are never served or fetched as app files", async () => {
+    const sw = built();
+    await sw.lifecycle("install");
+    expect(await sw.request(SCOPE + "__platform/precached")).toBeNull();
+    expect(await sw.request(SCOPE + "__platform/tab/tab-1")).toBeNull();
   });
   test("takes over at once on first install", async () => {
     const sw = built({ active: null });
@@ -303,7 +312,7 @@ describe("an update never pulls files out from under another open tab", () => {
     await v1.request(SCOPE, { mode: "navigate", tab: "tab-1" });
     const v2 = deploy(w, "61-new", NEW, ACTIVE);
     await installBehind(v1, v2);
-    const shell = async () => (await (await w.caches.open("platform-shell-61-new")).keys()).map((k) => k.url).sort();
+    const shell = async () => (await (await w.caches.open("platform-shell-61-new")).keys()).map((k) => k.url).filter((u) => !u.includes("/__platform/")).sort();
     const precached = NEW.map((f) => new URL(f, SCOPE).href).sort();
     expect(await shell()).toEqual(precached);
 
@@ -368,8 +377,9 @@ describe("an update never pulls files out from under another open tab", () => {
     await v3.request(SCOPE, { mode: "navigate", tab: "tab-B2" });
     expect(await tabRelease(w, "tab-B2")).toBe("62-third");
 
+    /* nobody runs 60-old, but 61-new never precached here, so 60-old stays while tab A runs 61-new */
     const names = await cacheNames(w);
-    expect(names.filter((n) => n.includes("60-old"))).toEqual([]); // nobody runs 60-old any more
+    expect(names).toContain("platform-shell-60-old");
     expect(names).toContain("platform-assets-61-new");
     w.net.calls.length = 0;
     for (const f of ["assets/BodyScene-New22222Body.js", "assets/anatomy.worker-New22222Work.js"]) {
@@ -381,6 +391,162 @@ describe("an update never pulls files out from under another open tab", () => {
     close(w, "tab-A2");
     await v3.request(SCOPE, { mode: "navigate", tab: "tab-C" });
     expect((await cacheNames(w)).filter((n) => /^platform-(shell|runtime|assets)-/.test(n)).sort()).toEqual(["platform-runtime-62-third", "platform-shell-62-third"]);
+  });
+
+  /* Regression (Codex review 3, P2): a cache hit was served from whichever release stored it, so a file
+   * unchanged between two deploys lived only in the older release's cache and went when that release did. */
+  test("a file unchanged between releases, served from the older release's cache, stays for the tab running the newer one", async () => {
+    const SHARED = "assets/BodyScene-Same9999Body.js"; // the 3D module did not change in deploy 2
+    const V1 = [...OLD.filter((f) => !f.startsWith("assets/BodyScene-")), SHARED];
+    const V2 = [...NEW.filter((f) => !f.startsWith("assets/BodyScene-")), SHARED];
+    const V3 = files("Thr33333"); // deploy 3 changes it
+    const w = world();
+    const v1 = deploy(w, "60-old", V1, null);
+    await v1.lifecycle("install");
+    await v1.lifecycle("activate");
+    open(w, "tab-A");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-A" });
+
+    /* deploy 2's page arrives through v1 before v2's worker installs; its lazy import hits v1's precache */
+    deploy(w, "61-new", V2, ACTIVE);
+    w.tabs.splice(w.tabs.indexOf("tab-A"), 1, "tab-A2");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-A2" });
+    expect(await tabRelease(w, "tab-A2")).toBe("61-new");
+    w.net.calls.length = 0;
+    expect(await (await v1.request(SCOPE + SHARED, { tab: "tab-A2" }))!.text()).toBe("60-old:" + SHARED);
+    expect(w.net.calls).toHaveLength(0); // still a cache hit, no network
+    expect(await (await w.caches.open("platform-assets-61-new")).match(SCOPE + SHARED)).toBeTruthy();
+
+    /* deploy 3 installs and activates from another tab */
+    const v3 = deploy(w, "62-third", V3, ACTIVE);
+    await installBehind(v1, v3);
+    open(w, "tab-B");
+    await activate(v1, v3);
+    await v3.request(SCOPE, { mode: "navigate", tab: "tab-B" });
+
+    /* tab A2 imports the module again (GitHub Pages no longer has it): still there, not a 404 */
+    w.net.calls.length = 0;
+    const again = await v3.request(SCOPE + SHARED, { tab: "tab-A2" });
+    expect(again!.status).toBe(200);
+    expect(await again!.text()).toBe("60-old:" + SHARED);
+    expect(w.net.calls).toHaveLength(0);
+
+    /* tab A2 closes: nothing holds 60-old or 61-new any more */
+    close(w, "tab-A2");
+    await v3.request(SCOPE, { mode: "navigate", tab: "tab-C" });
+    expect((await cacheNames(w)).filter((n) => /-(60-old|61-new)$/.test(n))).toEqual([]);
+  });
+
+  /* Regression (Codex review 4, P2): copying on a cache hit can't keep a file the tab has not asked for yet.
+   * 61-new's page came through 60-old's worker and its own worker never installed, so the unchanged lazy
+   * module existed only in 60-old's precache; retiring 60-old 404'd the tab's first import. */
+  const sharedModule = async () => {
+    const SHARED = "assets/BodyScene-Same9999Body.js"; // the 3D module did not change in deploy 2
+    const V1 = [...OLD.filter((f) => !f.startsWith("assets/BodyScene-")), SHARED];
+    const V2 = [...NEW.filter((f) => !f.startsWith("assets/BodyScene-")), SHARED];
+    const w = world();
+    const v1 = deploy(w, "60-old", V1, null);
+    await v1.lifecycle("install");
+    await v1.lifecycle("activate");
+    open(w, "tab-A");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-A" });
+    /* deploy 2's page arrives through v1 before v2's worker installs; the tab has not opened Train yet */
+    const v2 = deploy(w, "61-new", V2, ACTIVE);
+    w.tabs.splice(w.tabs.indexOf("tab-A"), 1, "tab-A2");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-A2" });
+    expect(await tabRelease(w, "tab-A2")).toBe("61-new");
+    return { w, v1, v2, SHARED, V2 };
+  };
+  const deployThird = async (w: World, v1: ReturnType<typeof loadSW>) => {
+    const v3 = deploy(w, "62-third", files("Thr33333"), ACTIVE); // deploy 3 changes the module
+    await installBehind(v1, v3);
+    open(w, "tab-B");
+    await activate(v1, v3);
+    await v3.request(SCOPE, { mode: "navigate", tab: "tab-B" });
+    return v3;
+  };
+
+  test("a lazy module shared with an older release stays for a tab that has not requested it yet", async () => {
+    const { w, v1, SHARED } = await sharedModule();
+    expect(await (await w.caches.open("platform-assets-61-new")).match(SCOPE + SHARED)).toBeUndefined(); // never requested
+    const v3 = await deployThird(w, v1);
+    expect(await cacheNames(w)).toContain("platform-shell-60-old");
+
+    /* tab A2's first import of the module: from cache, not a 404 from GitHub Pages */
+    w.net.calls.length = 0;
+    const first = await v3.request(SCOPE + SHARED, { tab: "tab-A2" });
+    expect(first!.status).toBe(200);
+    expect(await first!.text()).toBe("60-old:" + SHARED);
+    expect(w.net.calls).toHaveLength(0);
+
+    close(w, "tab-A2");
+    await v3.request(SCOPE, { mode: "navigate", tab: "tab-C" });
+    expect((await cacheNames(w)).filter((n) => /-(60-old|61-new)$/.test(n))).toEqual([]);
+  });
+
+  test("once the tab's own release has precached, older releases can go and its first import comes from that precache", async () => {
+    const { w, v1, v2, SHARED } = await sharedModule();
+    await installBehind(v1, v2); // 61-new's worker installs (and is then superseded by deploy 3 while waiting)
+    v1.self.registration.waiting = null;
+    const v3 = await deployThird(w, v1);
+    const names = await cacheNames(w);
+    expect(names.filter((n) => n.includes("60-old"))).toEqual([]);
+    expect(names).toContain("platform-shell-61-new");
+    w.net.calls.length = 0;
+    const first = await v3.request(SCOPE + SHARED, { tab: "tab-A2" });
+    expect(first!.status).toBe(200);
+    expect(await first!.text()).toBe("61-new:" + SHARED);
+    expect(w.net.calls).toHaveLength(0);
+  });
+
+  test("a precache left half-done by a failed install does not count as the tab's own", async () => {
+    const { w, v1, v2, SHARED, V2 } = await sharedModule();
+    w.net.routes.set(new URL(V2[2], SCOPE).href, () => new Response("", { status: 500 }));
+    v1.self.registration.installing = {};
+    await expect(v2.lifecycle("install")).rejects.toThrow();
+    v1.self.registration.installing = null;
+    expect(await cacheNames(w)).toContain("platform-shell-61-new"); // the empty cache the install opened
+    const v3 = await deployThird(w, v1);
+    expect(await cacheNames(w)).toContain("platform-shell-60-old");
+    w.net.calls.length = 0;
+    expect((await v3.request(SCOPE + SHARED, { tab: "tab-A2" }))!.status).toBe(200);
+    expect(w.net.calls).toHaveLength(0);
+  });
+
+  test("a release whose worker installs while tidying runs is handled either way", async () => {
+    const { w, v1, v2, SHARED, V2 } = await sharedModule();
+    const v3 = deploy(w, "62-third", files("Thr33333"), ACTIVE);
+    await installBehind(v1, v3);
+    open(w, "tab-B");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-B" }); // every open tab is known, so tidying gets that far
+    v1.self.registration.waiting = null;
+    /* forced overlap: 61-new's install finishes between tidy's installing/waiting check and its precache check */
+    let raced = false;
+    const realHas = w.caches.has.bind(w.caches);
+    w.caches.has = async (name: string) => {
+      if (name === "platform-shell-61-new" && !raced) {
+        raced = true;
+        for (const f of V2) w.net.routes.set(new URL(f, SCOPE).href, () => new Response("61-new:" + f));
+        await v2.lifecycle("install");
+      }
+      return realHas(name);
+    };
+    await v3.lifecycle("activate");
+    w.caches.has = realHas;
+    expect(raced).toBe(true);
+    expect((await cacheNames(w)).filter((n) => n.includes("60-old"))).toEqual([]); // complete in time: 60-old could go
+    w.net.calls.length = 0;
+    const first = await v3.request(SCOPE + SHARED, { tab: "tab-A2" });
+    expect(first!.status).toBe(200);
+    expect(w.net.calls).toHaveLength(0);
+  });
+
+  test("a cache hit the tab's own release already keeps is not copied again", async () => {
+    const { w, v1 } = await firstRelease();
+    open(w, "tab-1");
+    await v1.request(SCOPE, { mode: "navigate", tab: "tab-1" });
+    await v1.request(SCOPE + OLD[2], { tab: "tab-1" });
+    expect(await cacheNames(w)).not.toContain("platform-assets-60-old");
   });
 });
 

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { applyThemeMeta, THEME_META } from "../src/ui/themeMeta";
 import { mapStartsOpen } from "../src/ui/BodyModel";
 
@@ -183,13 +183,16 @@ describe("collapsible muscle map", () => {
     expect(presets.map((b) => b.textContent)).toEqual(["Front", "Back", "Side"]);
     expect(presets[0].getAttribute("aria-pressed")).toBe("true");
     expect(root.querySelector(".body-stage")).toBeTruthy();
-    // happy-dom has no WebGL: the scene can't start and the fallback says so
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
-    expect(root.querySelector(".body-fallback")?.textContent).toMatch(/isn't available/);
+    // happy-dom has no WebGL: the scene can't start and the fallback says so. The scene is a lazy import of
+    // three.js, which can take well over a second on a cold CI runner, so wait for the result, not a fixed time.
+    await vi.waitFor(async () => {
+      await act(async () => {}); // flush the state update and re-render
+      expect(root.querySelector(".body-fallback")?.textContent).toMatch(/isn't available/);
+    }, { timeout: 15_000, interval: 25 });
     expect(root.querySelector(".view-presets")).toBeNull();
     expect(root.querySelector(".muscle-chips")).toBeTruthy();
     render(null, root);
-  });
+  }, 20_000);
 
   test("Train wires the fold toggle with aria-expanded / aria-controls", () => {
     const train = readFileSync(src("src/views/Train.tsx"), "utf8");
