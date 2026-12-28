@@ -59,10 +59,8 @@ export function createWakeLock(nav: WakeNavigator | undefined, doc: WakeDocument
   };
 }
 
-/* The screen stays on while a rest is counting down, or while today's session is open on the Train tab
- * with a set logged recently. Leaving a finished or idle session open does not drain the battery. */
+/* The screen stays on while today's session is open on the Train tab with a set logged recently. Leaving a finished or idle session open does not drain the battery. */
 export const WORKOUT_IDLE_MS = 15 * 60 * 1000;
-export function wantWakeLock(s: { resting: boolean; onTrain: boolean; viewingToday: boolean; finished: boolean; lastSetAt: number; now: number }): boolean {
-  if (s.resting) return true;
+export function wantWakeLock(s: { onTrain: boolean; viewingToday: boolean; finished: boolean; lastSetAt: number; now: number }): boolean {
   return s.onTrain && s.viewingToday && !s.finished && s.lastSetAt > 0 && s.now - s.lastSetAt < WORKOUT_IDLE_MS;
 }

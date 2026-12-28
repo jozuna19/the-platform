@@ -5,7 +5,6 @@ import { addDays, todayKey } from "../domain/dates";
 import { autoDowngrade } from "../domain/run";
 import { coachKey, todayPayload } from "../domain/coach";
 import { createPwa } from "./pwa";
-import { createRestTimer } from "./restTimer";
 import { createStore } from "./store";
 import { applyThemeMeta } from "../ui/themeMeta";
 import { createWakeLock } from "../ui/wakeLock";
@@ -75,38 +74,6 @@ export function toggleTheme() {
   try { localStorage.setItem("platform.theme", next); } catch { /* private mode */ }
 }
 
-/* ---------- rest timer ---------- */
-let audio: AudioContext | null = null;
-
-function beep() {
-  try { navigator.vibrate?.([120, 60, 120]); } catch { /* unsupported */ }
-  if (!audio) return;
-  const o = audio.createOscillator(), g = audio.createGain();
-  o.connect(g);
-  g.connect(audio.destination);
-  o.frequency.value = 880;
-  g.gain.value = 0.05;
-  o.start();
-  o.stop(audio.currentTime + 0.25);
-}
-/* wall clock plus storage: survives a locked phone, tab switches, and Safari being closed mid-rest */
-const restTimer = createRestTimer({
-  storage: localStorage,
-  now: () => Date.now(),
-  setInterval: (fn, ms) => window.setInterval(fn, ms),
-  clearInterval: (id) => window.clearInterval(id),
-  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
-  clearTimeout: (id) => window.clearTimeout(id),
-  onDone: beep,
-});
-export const rest = restTimer.state;
-export function startRest(sec = store.db.settings.restSec || 90) {
-  try { audio ||= new AudioContext(); void audio.resume(); } catch { /* no sound */ } // must be created inside a tap
-  restTimer.start(sec);
-}
-export const adjustRest = (delta: number) => restTimer.adjust(delta);
-export const stopRest = () => restTimer.stop();
-
 /* ---------- screen wake lock ---------- */
 export const wakeLock = createWakeLock(navigator as never, document);
 
@@ -174,10 +141,12 @@ function rollDay() {
   today.set(now);
 }
 
+/* the between-sets timer was removed; clear the countdown it left in storage on older installs */
+const RETIRED_TIMER_KEY = "platform.rest";
+
 export function boot() {
   applyTheme(theme.get());
-  restTimer.resume(); // a rest that was running when the page closed picks up where it is now
-  window.addEventListener("pageshow", (e) => { if (e.persisted) restTimer.tick(); }); // back from the bfcache
+  try { localStorage.removeItem(RETIRED_TIMER_KEY); } catch { /* private mode */ }
   if (store.connected()) syncAll();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;

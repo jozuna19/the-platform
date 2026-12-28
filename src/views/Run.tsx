@@ -7,6 +7,7 @@ import {
   editShoes, setDefaultShoe, stepTxt, upcomingRaces, watchTxt, weekMiles, ZONE_NAME, zoneTxt, RUN_TYPE, splitRun, type Zones,
 } from "../domain/run";
 import { chosenKind, DAY_KINDS, plannedKind, SPLIT } from "../domain/training";
+import { BUILD_WEEKS, MARATHON_TITLE, marathonSnapshot, HILL_WINDOW_DAYS, RACE_FT_PER_MI, RACE_GAIN_FT, RACE_MI } from "../domain/marathon";
 import type { ManualRun, PlannedRun } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon } from "../ui/icons";
@@ -55,6 +56,47 @@ function RaceStrip({ day }: { day: string }) {
         );
       })}
     </div>
+  );
+}
+
+/* Publix Atlanta Marathon: the countdown from today, and the build so far from Strava and the Run log. */
+export function MarathonCard() {
+  const store = useStore();
+  const now = useAtom(today);
+  const snap = marathonSnapshot(store.strava, store.db.runs, now);
+  const { countdown: cd, window: win, hills, longest } = snap;
+  const fmt = (mi: number) => (Math.round(mi * 10) / 10).toFixed(1);
+  /* the window the longest run comes from: the 10-week build, or before it starts the last 10 weeks */
+  const span = win.started ? "build" : "last " + BUILD_WEEKS + " wk";
+  return (
+    <Card class="marathon" brackets accent="ember" title={MARATHON_TITLE}>
+      <div class="mara-count">
+        <p class="bignum mono">{cd.state === "after" ? "✓" : cd.days}</p>
+        <div>
+          <b>{cd.state === "before" ? (cd.days === 1 ? "day to go" : "days to go") : cd.state === "race" ? "Race day. Go get it." : "Race done"}</b>
+          <small class="muted">{niceDate(MARATHON_DAY, { weekday: "short", month: "short", day: "numeric" })} · {cd.state === "before"
+            ? cd.span + (win.week ? " · build week " + win.week + " of " + BUILD_WEEKS : " · build starts " + niceDate(win.buildStart, { month: "short", day: "numeric" }))
+            : cd.text}</small>
+        </div>
+      </div>
+      {snap.empty ? (
+        <p class="empty mara-empty">No runs yet. Sync Strava or add a run in the Run log and your build shows up here.</p>
+      ) : (
+        <>
+          <div class="mara-stats">
+            <div><span class="eyebrow">This week</span><b class="mono">{fmt(snap.weekMi)} mi</b><small class="muted">{snap.weekRuns} run{snap.weekRuns === 1 ? "" : "s"}</small></div>
+            <div><span class="eyebrow">Longest</span><b class="mono">{longest ? fmt(longest.mi) + " mi" : "—"}</b><small class="muted">{longest ? niceDate(longest.d, { month: "short", day: "numeric" }) + " · " + span : span}</small></div>
+            <div><span class="eyebrow">Hills</span><b class="mono">{hills ? Math.round(hills.ftPerMi) + " ft/mi" : "—"}</b><small class="muted">race {RACE_FT_PER_MI}</small></div>
+          </div>
+          <p class="small mara-hills">
+            {hills
+              ? <b data-tone={hills.atRaceGrade ? "ok" : "low"}>{hills.text}</b>
+              : "No elevation on recent runs yet. Strava runs bring it in; hand-logged runs don't have it."}
+            <span class="muted"> {hills ? "Last " + HILL_WINDOW_DAYS / 7 + " weeks, " + hills.runs + " run" + (hills.runs === 1 ? "" : "s") + " with elevation. " : ""}Course: ~{RACE_GAIN_FT.toLocaleString("en-US")} ft over {RACE_MI} mi ({RACE_FT_PER_MI} ft/mi).</span>
+          </p>
+        </>
+      )}
+    </Card>
   );
 }
 
@@ -321,6 +363,7 @@ export function Run() {
         <WeekStrip />
         <RaceStrip day={day} />
         <PlanProgress day={day} />
+        <MarathonCard />
         <ReadinessCard />
         {!onboarded && (
           <Card title="Build your real plan" brackets accent="cyan">

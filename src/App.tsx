@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import gsap from "gsap";
 import {
-  adjustRest, flash, goTab, openSheet, pwa, rest, sheet, stopRest, tab, theme, toastMessage, today, toggleTheme, useStore, viewing, wakeLock, type Tab,
+  flash, goTab, openSheet, pwa, sheet, tab, theme, toastMessage, today, toggleTheme, useStore, viewing, wakeLock, type Tab,
 } from "./data/app";
 import { swWaiting } from "./data/pwa";
 import { sessionFor } from "./domain/training";
@@ -66,38 +66,15 @@ function Dock() {
   );
 }
 
-function RestTimer() {
-  const r = useAtom(rest);
-  /* while it floats above the dock the page gets extra bottom room, so nothing ends up stuck under it */
-  useEffect(() => {
-    const root = document.documentElement;
-    if (r) root.dataset.rest = "";
-    else delete root.dataset.rest;
-  }, [!!r]);
-  useEffect(() => () => { delete document.documentElement.dataset.rest; }, []);
-  if (!r) return null;
-  const clock = Math.floor(r.left / 60) + ":" + String(r.left % 60).padStart(2, "0");
-  return (
-    <div class="rest" data-done={r.left === 0 || undefined} role="timer" aria-label="Rest timer">
-      <span class="rest-fill" style={{ transform: `scaleX(${r.total ? r.left / r.total : 0})` }} />
-      <Icon name="timer" />
-      <b class="mono">{r.left ? clock : "Go"}</b>
-      <button onClick={() => adjustRest(-15)} class="mono" aria-label="15 seconds less">−15</button>
-      <button onClick={() => adjustRest(15)} class="mono" aria-label="15 seconds more">+15</button>
-      <button onClick={stopRest}>Skip</button>
-    </div>
-  );
-}
-
-/* The screen stays on through rests and an in-progress session (see wantWakeLock). */
+/* The screen stays on through an in-progress session (see wantWakeLock). */
 function KeepAwake() {
   const store = useStore();
-  const r = useAtom(rest), current = useAtom(tab), day = useAtom(viewing), now = useAtom(today);
+  const current = useAtom(tab), day = useAtom(viewing), now = useAtom(today);
   const [clock, setClock] = useState(Date.now());
   useEffect(() => { const t = window.setInterval(() => setClock(Date.now()), 60000); return () => window.clearInterval(t); }, []);
   const lastSetAt = store.db.lifts.reduce((a, x) => (x.d === now && (x.ts || 0) > a ? x.ts || 0 : a), 0);
   const on = wantWakeLock({
-    resting: !!r && r.left > 0, onTrain: current === "train", viewingToday: day === now,
+    onTrain: current === "train", viewingToday: day === now,
     finished: sessionFor(store.db, now).finished, lastSetAt, now: Math.max(clock, Date.now()),
   });
   useEffect(() => { void wakeLock.set(on); }, [on]);
@@ -106,11 +83,10 @@ function KeepAwake() {
 }
 
 /* The update banner: a newer version.json means this page is stale, and a waiting service worker means the
- * new version is already downloaded. It stays out of the way while a rest is counting down and never
- * reloads by itself; the rest timer survives the reload anyway. */
+ * new version is already downloaded. It never reloads by itself. */
 function UpdateBar() {
   const [stale, setStale] = useState(false);
-  const waiting = useAtom(swWaiting), resting = !!useAtom(rest);
+  const waiting = useAtom(swWaiting);
   useEffect(() => {
     const check = () => {
       if (document.hidden) return;
@@ -124,7 +100,7 @@ function UpdateBar() {
     const timer = window.setInterval(check, 120000);
     return () => { document.removeEventListener("visibilitychange", check); window.clearInterval(timer); };
   }, []);
-  if (!(stale || waiting) || resting) return null;
+  if (!(stale || waiting)) return null;
   return <div class="updatebar" role="status"><span>New version available</span><button class="btn" onClick={() => pwa.apply()}>Update</button></div>;
 }
 
@@ -158,7 +134,6 @@ export function App() {
       <UpdateBar />
       <Header />
       <main key={current}><View /></main>
-      <RestTimer />
       <KeepAwake />
       <Dock />
       {Open && <Open key={open!.id} {...open!.props} />}

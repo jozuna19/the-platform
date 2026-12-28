@@ -26,8 +26,10 @@ export interface Weight { d: string; v: number }
 export interface StackDay { creatine?: boolean; creatineTs?: number; electrolytes?: boolean; electrolytesTs?: number; ts?: number }
 export interface Food {
   name: string; amt?: string; cal: number; protein: number; carbs?: number; fat?: number; fiber?: number;
-  /* rev: set when an edit changed the record's sync key, so it outlives the old key's tombstone */
-  meal?: MealSlot; src?: string; ts?: number; rev?: number;
+  /* id: stable across edits, so two devices editing one entry merge to one entry (entries logged by older
+   * builds have none and merge by [ts, name, amt, cal]). rev: when it was last edited (an id-bearing entry), or
+   * when an edit changed a legacy entry's sync key, so it outlives the old key's tombstone */
+  meal?: MealSlot; src?: string; ts?: number; rev?: number; id?: string;
 }
 export type MealSlot = "breakfast" | "lunch" | "dinner" | "snack";
 export interface SavedMeal { name: string; items: Food[]; ts?: number }
@@ -54,7 +56,7 @@ export interface Shoe { id: string; name: string; limit: number; startMi: number
 export interface Targets { cal: number; p: number; c: number; f: number; fib: number }
 export interface Settings {
   eatBack?: boolean; netCarbs?: boolean; targets?: { train?: Targets; rest?: Targets } | null;
-  restSec?: number; coachTone?: "direct" | "encouraging"; voiceReplies?: boolean; voiceName?: string;
+  coachTone?: "direct" | "encouraging"; voiceReplies?: boolean; voiceName?: string;
   voiceEngine?: "device" | "eleven"; elevenVoiceId?: string; elevenVoiceName?: string; defaultShoe?: string | null;
   /* which pair was the default from when ("YYYY-MM-DDTHH:MM", "" = always); keeps old runs on their shoes */
   shoeHistory?: { id: string | null; from: string }[];

@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import { openSheet, toast, today, useStore, viewing } from "../data/app";
 import { niceDate } from "../domain/dates";
 import {
-  addFoods, burnedOn, copyMealFromYesterday, dayType, foodOn, foodStreak, MEALS, mealItems, moveFood, proteinGap, recentFoods, STAPLES, stapleFood,
+  addFoods, burnedOn, copyMealFromYesterday, dayType, foodOn, foodStreak, gapCost, MEALS, mealItems, moveFood, proteinGap, recentFoods, STAPLES, stapleFood,
   targetsFor, totals,
 } from "../domain/food";
 import { planFor } from "../domain/run";
@@ -67,7 +67,7 @@ function ProteinGap({ day }: { day: string }) {
             toast("Logged " + x.staple.n + " · +" + x.protein + "g protein");
           }}>
             <b>{x.staple.n}</b>
-            <small class="mono">+{x.protein}g P · {x.cal} kcal{x.fits ? "" : " · " + x.over + " over"}</small>
+            <small class="mono">+{x.protein}g P · {x.cal} kcal{x.fits ? "" : " · " + gapCost(x)}</small>
           </button>
         ))}
       </div>

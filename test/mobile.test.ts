@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// PR 2: iPhone layout and ergonomics: touch targets, label sizes, matte cards, rest-timer clearance,
+// PR 2: iPhone layout and ergonomics: touch targets, label sizes, matte cards,
 // safe areas, theme-aware browser chrome, the collapsible muscle map, and the Today order.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -28,7 +28,7 @@ describe("44px touch targets", () => {
     [".iconbtn", "width"], [".iconbtn", "height"],
     [".iconbtn.sm", "width"], [".iconbtn.sm", "height"], // week arrows and delete X
     [".chip", "min-height"], [".muscle-chip", "min-height"], [".week-title", "min-height"],
-    [".link", "min-height"], [".link", "min-width"], [".segmented button", "min-height"], [".rest button", "min-height"],
+    [".link", "min-height"], [".link", "min-width"], [".segmented button", "min-height"],
     [".stepper > button", "width"], [".foodrow select", "min-height"], [".foodrow .btn", "min-height"],
     [".btn", "min-height"], [".check", "min-height"], [".planweek button", "min-height"], [".howto summary", "min-height"],
     [".habit", "min-height"], [".gap-pick", "min-height"], [".food-open", "min-height"], // PR 3: Daily Stack toggles, protein-gap picks, tap-to-edit food rows
@@ -88,15 +88,6 @@ describe("smooth scrolling surfaces", () => {
 });
 
 describe("floating bits and safe areas", () => {
-  test("the rest timer floats above the dock and the home indicator", () => {
-    const body = rule(".rest");
-    expect(body).toMatch(/bottom:\s*calc\([^;]*var\(--dock-h\)[^;]*env\(safe-area-inset-bottom\)\)/);
-  });
-  test("while it shows, the page gets enough extra bottom room to scroll content clear of it", () => {
-    const pad = rule(":root[data-rest] #app");
-    expect(pad).toMatch(/padding-bottom:\s*calc\([^;]*var\(--rest-h\)[^;]*env\(safe-area-inset-bottom\)\)/);
-    expect(rule(":root[data-rest]")).toMatch(/scroll-padding-bottom/);
-  });
   test("the update banner clears the notch / Dynamic Island", () => {
     const body = rule(".updatebar");
     expect(body).toMatch(/top:\s*calc\(8px \+ env\(safe-area-inset-top\)\)/);

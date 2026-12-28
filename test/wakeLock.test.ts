@@ -110,10 +110,7 @@ describe("wake lock helper", () => {
 });
 
 describe("when to keep the screen on", () => {
-  const base = { resting: false, onTrain: true, viewingToday: true, finished: false, lastSetAt: 1_000, now: 1_000 + 60_000 };
-  test("always while a rest counts down", () => {
-    expect(wantWakeLock({ ...base, resting: true, onTrain: false, lastSetAt: 0 })).toBe(true);
-  });
+  const base = { onTrain: true, viewingToday: true, finished: false, lastSetAt: 1_000, now: 1_000 + 60_000 };
   test("on Train with today's session in progress", () => {
     expect(wantWakeLock(base)).toBe(true);
   });

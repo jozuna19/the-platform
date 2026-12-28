@@ -17,7 +17,6 @@ const PATHS: Record<string, string> = {
   send: "M4 12l16-8-6 16-3-6z",
   trash: "M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13",
   undo: "M9 7L4 12l5 5M4 12h10a6 6 0 0 1 0 12",
-  timer: "M12 7a7 7 0 1 0 0 14 7 7 0 0 0 0-14M12 10.500V14l2.500 1.500M9.500 3h5",
   calendar: "M5 6h14v14H5zM5 10h14M9 3v4M15 3v4",
   refresh: "M20 11a8 8 0 0 0-14-4.500L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4.500l2-2.500M20 20v-5h-5",
   weight: "M5 8h14l-1.500 12h-11zM9 8a3 3 0 0 1 6 0M12 12l1.500-1.500",
