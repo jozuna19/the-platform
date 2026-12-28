@@ -1,4 +1,4 @@
-/* Lift · Fuel · Move: WebGL rings with an HTML readout, SVG when WebGL is missing. */
+/* Lift · Fuel · Move: WebGL rings with an HTML readout. SVG stands in until they load, or without WebGL. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { theme } from "../data/app";
 import type { Pillar } from "../domain/pillars";
@@ -10,7 +10,6 @@ const SVG_R = [88, 70, 52];
 export function OrbitHud({ pillars, onPick }: { pillars: Pillar[]; onPick: (key: Pillar["key"]) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<OrbitScene | null>(null);
-  const [fallback, setFallback] = useState(false);
   const mode = useAtom(theme);
 
   useEffect(() => {
@@ -18,10 +17,10 @@ export function OrbitHud({ pillars, onPick }: { pillars: Pillar[]; onPick: (key:
     void import("../three/OrbitScene").then(({ orbitScene }) => {
       if (!live) return;
       mounted = orbitScene();
-      if (!mounted) return setFallback(true);
+      if (!mounted) return;
       mounted.mount(host.current!);
       setScene(mounted);
-    }).catch(() => live && setFallback(true));
+    }).catch(() => {});
     return () => { live = false; mounted?.unmount(); };
   }, []);
   useEffect(() => scene?.set(pillars.map((p) => p.progress)), [scene, pillars.map((p) => p.progress.toFixed(3)).join()]);
@@ -33,7 +32,7 @@ export function OrbitHud({ pillars, onPick }: { pillars: Pillar[]; onPick: (key:
   return (
     <div class="hud">
       <div class="hud-rings" ref={host}>
-        {fallback && (
+        {!scene && (
           <svg viewBox="-100 -100 200 200" class="hud-svg">
             {pillars.map((p, i) => (
               <g key={p.key} data-pillar={p.key}>
