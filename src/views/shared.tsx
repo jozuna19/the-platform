@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import { coachCardState, refreshCoachCard, toast, today, useStore } from "../data/app";
 import { FEEL_TAGS, feelFor, logWeight, MOODS, setFeel } from "../domain/coach";
-import { GOAL_WEIGHT, RUNGS, START_WEIGHT, weighIns } from "../domain/body";
+import { GOAL_RANGE, GOAL_WEIGHT, RUNGS, START_WEIGHT, weighIns } from "../domain/body";
+import { niceDate } from "../domain/dates";
 import { HARD, planFor, readiness, swapToEasy, undoSwap } from "../domain/run";
 import { useAtom } from "../ui/atom";
 import { Bar, Card, Skeleton } from "../ui/kit";
@@ -55,14 +56,19 @@ export function ReadinessCard() {
   );
 }
 
-export function FeelCheckin() {
+/* the check-in for `day` (the selected day; today when not given) */
+export function FeelCheckin({ day }: { day?: string }) {
   const store = useStore();
-  const k = useAtom(today);
+  const now = useAtom(today);
+  const k = day || now;
   const f = feelFor(store.db, k);
-  const save = (mood: string | null, tags: string[] | null) => { setFeel(store, k, mood, tags); void refreshCoachCard(true); };
+  const save = (mood: string | null, tags: string[] | null) => {
+    setFeel(store, k, mood, tags);
+    if (k === now) void refreshCoachCard(true); // the coach card is about today only
+  };
   return (
     <div class="feel">
-      <span class="eyebrow">How do you feel today?</span>
+      <span class="eyebrow">{k === now ? "How do you feel today?" : "How did you feel on " + niceDate(k) + "?"}</span>
       <div class="segmented wrap">
         {MOODS.map(([id, label]) => <button key={id} aria-pressed={f?.mood === id} onClick={() => save(id, null)}>{label}</button>)}
       </div>
@@ -106,7 +112,7 @@ export function WeightCard({ day }: { day: string }) {
   return (
     <Card title="Bodyweight" class="weight" right={current !== null && <span class="mono muted">{current - START_WEIGHT > 0 ? "+" : ""}{(current - START_WEIGHT).toFixed(1)} lb</span>}>
       <p class="bignum mono">{current !== null ? current.toFixed(1) : "—"}<small> lb</small></p>
-      <p class="muted small">{avg !== null ? "7-day avg " + avg.toFixed(1) + " lb" + (w.length >= 7 ? "" : " (" + w.length + "/7 logged)") : "Log daily. The trend is the number that matters."}{avg !== null ? " · goal " + GOAL_WEIGHT : " Goal " + GOAL_WEIGHT + " lb."}</p>
+      <p class="muted small">{avg !== null ? "7-day avg " + avg.toFixed(1) + " lb" + (w.length >= 7 ? "" : " (" + w.length + "/7 logged)") : "Log daily. The trend is the number that matters."}{avg !== null ? " · goal " + GOAL_RANGE : " Goal " + GOAL_RANGE + " lb."}</p>
       <WeightChart points={w.slice(-30).map((x) => x.v)} />
       <div class="ladder">
         {RUNGS.map((r) => <div key={r} data-hit={ref !== null && ref <= r ? true : undefined}><i /><span class="mono">{r}</span></div>)}

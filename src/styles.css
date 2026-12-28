@@ -147,6 +147,7 @@ form.row { flex-direction: row; }
 .mark[data-status="ok"] { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
 .mark[data-status="sync"] { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
 .mark[data-status="off"] { background: var(--warn); }
+.mark[data-status="auth"] { background: var(--ember); box-shadow: 0 0 10px var(--ember); }
 .dock {
   position: fixed; z-index: 20; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom));
   width: min(440px, calc(100% - 20px)); display: grid; grid-template-columns: repeat(5, 1fr); align-items: center;
@@ -340,6 +341,9 @@ td.best { color: var(--ember); font-weight: 700; }
 .set[data-state="next"] { color: var(--text); background: var(--fill); font-weight: 700; }
 .set[data-state="done"] { color: var(--text); }
 .set[data-state="done"] svg { color: var(--emerald); }
+.set[role="button"] { cursor: pointer; }
+.set[data-state="edit"] { color: var(--text); background: var(--fill); }
+.set[data-state="edit"] input { width: 72px; padding: 4px 8px; font-size: 13px; }
 .logger { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .log-set { grid-column: 1 / -1; min-height: 52px; font-size: 15px; letter-spacing: 0.12em; background: var(--ember); color: var(--on-ember); }
 .exercise footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

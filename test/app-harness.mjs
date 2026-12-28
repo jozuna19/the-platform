@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import worker from "../worker/src/index.js";
 import { HealthStore } from "../worker/src/health.js";
+import { StateStore } from "../worker/src/state.js";
 
 const ROOT = process.env.APP_DIR || join(dirname(fileURLToPath(import.meta.url)), "..");
 const html = readFileSync(join(ROOT, "index.html"), "utf8");
@@ -17,27 +18,33 @@ const TOKEN = "test-token";
 // the Worker's own outbound calls (Anthropic, Strava) must never leave the test
 globalThis.fetch = async () => new Response("{}", { status: 500 });
 
+/* Durable Object storage in memory */
+function objectStorage() {
+  const stored = new Map();
+  return {
+    get: async (k) => (Array.isArray(k) ? new Map(k.map((x) => [x, stored.get(x)])) : stored.get(k)),
+    put: async (entries) => Object.entries(entries).forEach(([k, v]) => stored.set(k, v)),
+  };
+}
+const binding = (obj) => ({ idFromName: () => "john", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) });
+
 export function backend(initialState) {
-  const kv = new Map();
-  if (initialState) kv.set("state:john", JSON.stringify(initialState));
+  const kv = new Map(); // key -> { value, metadata }
+  if (initialState) kv.set("state:john", { value: JSON.stringify(initialState), metadata: null });
   const PLATFORM_STATE = {
-    get: async (k) => kv.get(k)?.value ?? kv.get(k) ?? null,
+    get: async (k) => kv.get(k)?.value ?? null,
     getWithMetadata: async (k) => ({ value: kv.get(k)?.value ?? null, metadata: kv.get(k)?.metadata ?? null }),
-    put: async (k, value, opts) => void kv.set(k, k === "health:john" ? { value, metadata: opts?.metadata } : value),
+    put: async (k, value, opts) => void kv.set(k, { value, metadata: opts?.metadata ?? null }),
     delete: async (k) => void kv.delete(k),
   };
   const env = { APP_TOKEN: TOKEN, PLATFORM_STATE };
-  const stored = new Map();
-  const health = new HealthStore({ storage: {
-    get: async (k) => (Array.isArray(k) ? new Map(k.map((x) => [x, stored.get(x)])) : stored.get(k)),
-    put: async (entries) => Object.entries(entries).forEach(([k, v]) => stored.set(k, v)),
-  } }, env);
-  env.HEALTH_STORE = { idFromName: () => "john", get: () => ({ fetch: (url, init) => health.fetch(new Request(url, init)) }) };
+  env.HEALTH_STORE = binding(new HealthStore({ storage: objectStorage() }, env));
+  env.STATE_STORE = binding(new StateStore({ storage: objectStorage() }, env));
 
   const server = {
     puts: 0,
     staleReads: [], // bodies to serve for the next GET /state calls, imitating a lagging KV read
-    state: () => JSON.parse(kv.get("state:john") || "{}"),
+    state: () => JSON.parse(kv.get("state:john")?.value || "{}"),
     healthDoc: () => JSON.parse(kv.get("health:john")?.value || "{}"),
     raw: (k) => kv.get(k),
     async request(url, init = {}) {
@@ -49,7 +56,8 @@ export function backend(initialState) {
       return worker.fetch(new Request(url, init), env);
     },
     pushHealth: (body) => server.request(API + "/health", { method: "POST", headers: { Authorization: "Bearer " + TOKEN }, body: JSON.stringify(body) }),
-    put: (doc) => server.request(API + "/state", { method: "PUT", headers: { Authorization: "Bearer " + TOKEN }, body: JSON.stringify(doc) }),
+    put: (doc, headers = {}) => server.request(API + "/state", { method: "PUT", headers: { Authorization: "Bearer " + TOKEN, ...headers }, body: JSON.stringify(doc) }),
+    get: () => server.request(API + "/state", { headers: { Authorization: "Bearer " + TOKEN } }),
   };
   return server;
 }

@@ -30,11 +30,12 @@ const SHEETS: Record<string, (props: any) => JSX.Element> = {
 function Header() {
   const store = useStore();
   const mode = useAtom(theme), day = useAtom(today);
-  const status = { "": "Cloud sync off", sync: "Syncing", ok: "Synced", off: "Offline, will retry" }[store.status];
+  const status = store.storageError ? "Device storage full"
+    : { "": "Cloud sync off", sync: "Syncing", ok: "Synced", off: store.syncError === "offline" ? "Offline, will retry" : "Sync failed, will retry", auth: "Sync token rejected" }[store.status];
   return (
     <header class="topbar">
       <div class="brand">
-        <span class="mark" data-status={store.status} title={status} />
+        <span class="mark" data-status={store.storageError ? "off" : store.status} title={store.storageError || (store.syncError ? status + " · " + store.syncError : status)} />
         <div><b>THE PLATFORM</b><small class="mono">{niceDate(day)} · {status}</small></div>
       </div>
       <nav class="row gap">

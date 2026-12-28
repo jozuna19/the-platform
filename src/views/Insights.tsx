@@ -89,11 +89,11 @@ export function Insights() {
       </div>
       {races.length > 0 && (
         <div class="chart-block">
-          <p class="eyebrow">Race-based Half prediction</p>
+          <p class="eyebrow">Race-based marathon prediction</p>
           <ul class="kv">
-            {races.map((a) => <li key={a.id}><span>{a.name.slice(0, 22)} · {niceDate(a.date, { month: "short", day: "numeric" })}</span><b class="mono">{hms(predictSec(vdotFrom(a.mi * 1609.34, a.min * 60), 21097.5))}</b></li>)}
+            {races.map((a) => <li key={a.id}><span>{a.name.slice(0, 22)} · {niceDate(a.date, { month: "short", day: "numeric" })}</span><b class="mono">{hms(predictSec(vdotFrom(a.mi * 1609.34, a.min * 60), 42195))}</b></li>)}
           </ul>
-          <p class="small muted">Predictions assume you build the long-run miles.</p>
+          <p class="small muted">For the Atlanta Marathon on March 7. Predictions assume you build the long-run miles.</p>
         </div>
       )}
     </Card>

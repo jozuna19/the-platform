@@ -5,9 +5,10 @@ import {
 import { logWeight } from "../domain/coach";
 import { addDays, dowOf, fromIso, niceDate } from "../domain/dates";
 import { foodOn } from "../domain/food";
-import { MUSCLE_NAMES, muscleStatus, type Muscle } from "../domain/muscles";
-import { editPlan, editShoes, manualPace, planFor, RUN_TYPE } from "../domain/run";
-import { addExercise, bestWeight, isDayDone, LIBRARY, sessionFor } from "../domain/training";
+import { MUSCLE_NAMES, musclesFor, muscleStatus, type Muscle } from "../domain/muscles";
+import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, RUN_TYPE, setDefaultShoe } from "../domain/run";
+import { addExercise, bestWeight, DAY_KINDS, isDayDone, isLiftKind, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
+import { syncText } from "../data/store";
 import type { RunType } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon, type IconName } from "../ui/icons";
@@ -23,17 +24,18 @@ export function SettingsSheet() {
   const mode = useAtom(theme);
   const [url, setUrl] = useState(store.cfg.url || DEFAULT_URL);
   const [tok, setTok] = useState(store.cfg.tok || "");
-  const [status, setStatus] = useState(store.connected() ? "Connected." : "Not connected yet.");
+  const [testing, setTesting] = useState<string | null>(null);
   const { connected: strava, athlete } = store.strava;
+  // the store's live status, so this never says "in sync" after a failed sync
+  const status = testing ?? (store.connected() ? syncText(store.status, store.syncError) : "Not connected yet.");
 
   const connect = async () => {
-    setStatus("Testing…");
+    setTesting("Testing…");
     const result = await store.connect(url, tok);
-    if (result === "token") return setStatus("Token rejected — check it.");
-    if (result === "unreachable") return setStatus("Couldn't reach the backend.");
-    setStatus("Connected. Your data is in sync.");
-    void pullStrava(false);
+    setTesting(result === "unreachable" && store.connected() ? "Couldn't reach the backend. Check the URL and your connection." : null);
+    if (result === "ok") void pullStrava(false);
   };
+  const [importError, setImportError] = useState<string | null>(null);
   const exportData = () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([store.exportBackup()], { type: "application/json" }));
@@ -48,7 +50,13 @@ export function SettingsSheet() {
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
-      toast(store.importBackup(await file.text()) ? "Imported" : "Bad file.");
+      try {
+        if (store.importBackup(await file.text())) { setImportError(null); toast("Imported"); return; }
+        setImportError("That file isn't a valid The Platform backup, so nothing was imported. Your data is unchanged.");
+      } catch {
+        setImportError("Couldn't read that file. Nothing was imported and your data is unchanged.");
+      }
+      toast("Import failed");
     };
     input.click();
   };
@@ -70,7 +78,8 @@ export function SettingsSheet() {
         <input type="password" aria-label="Sync token" placeholder="Sync token" autoComplete="off" value={tok} onInput={(e) => setTok(value(e))} />
         <button class="btn full" type="submit">Connect &amp; sync</button>
       </form>
-      <p class="muted small" role="status">{status}</p>
+      <p class={"small " + (store.status === "auth" || store.status === "off" ? "warn" : "muted")} role="status">{status}</p>
+      {store.storageError && <p class="warn small" role="alert">{store.storageError}</p>}
 
       <p class="eyebrow">Strava</p>
       {!store.connected() ? <p class="muted small">Connect cloud sync first.</p> : (
@@ -89,6 +98,7 @@ export function SettingsSheet() {
         <button class="btn ghost grow" onClick={exportData}>Export backup</button>
         <button class="btn ghost grow" onClick={importData}>Import</button>
       </div>
+      {importError && <p class="warn small" role="alert">{importError}</p>}
       <button class="btn ghost full danger" onClick={reset}>Reset this device</button>
       <p class="muted small center">The Platform · v{APP_VERSION}</p>
     </Sheet>
@@ -137,7 +147,7 @@ export function QuickLogSheet() {
     ["weight", "Weight", "Daily weigh-in", () => openSheet("weight", { day })],
     ["train", "Lift", "Open the session", () => { closeSheet(); goTab("train"); }],
     ["run", "Run", "Distance and time", () => openSheet("runlog")],
-    ["spark", "Feel", "How you're doing", () => openSheet("feel")],
+    ["spark", "Feel", "How you're doing", () => openSheet("feel", { day })],
   ];
   return (
     <Sheet title="Quick log" sub={day === now ? "Today" : niceDate(day)}>
@@ -173,30 +183,32 @@ export function RunLogSheet() {
   const day = useAtom(viewing);
   const [mi, setMi] = useState("");
   const [time, setTime] = useState("");
+  const [error, setError] = useState<string | null>(null);
   return (
     <Sheet title="Log a run" sub={niceDate(day)}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        const miles = parseFloat(mi);
-        if (isNaN(miles) || !time.trim()) return toast("Enter miles and a time");
-        store.db.runs.push({ mi: miles, t: time.trim(), d: day, ts: store.stamp() });
+        const check = checkManualRun(mi, time);
+        if (!check.ok) { setError(check.error); return; }
+        store.db.runs.push({ mi: check.mi, t: check.t, d: day, ts: store.stamp() });
         store.save();
         closeSheet();
         toast("Run logged");
       }}>
         <div class="row gap">
-          <input class="mono" autoFocus type="number" step="0.01" min="0" inputMode="decimal" aria-label="Miles" placeholder="miles" value={mi} onInput={(e) => setMi(value(e))} />
-          <input class="mono" aria-label="Time" placeholder="mm:ss" value={time} onInput={(e) => setTime(value(e))} />
+          <input class="mono" autoFocus type="number" step="0.01" min="0.01" inputMode="decimal" aria-label="Miles" placeholder="miles, e.g. 3.1" value={mi} onInput={(e) => { setMi(value(e)); setError(null); }} />
+          <input class="mono" aria-label="Time" placeholder="42 or 42:30 or 1:05:00" value={time} onInput={(e) => { setTime(value(e)); setError(null); }} />
         </div>
-        <p class="muted small">Pace <span class="mono">{time ? manualPace(parseFloat(mi), time) : "—"}</span>/mi</p>
+        <p class="muted small">A bare number is minutes. Pace <span class="mono">{time ? manualPace(parseFloat(mi), time) : "—"}</span>/mi</p>
+        {error && <p class="warn small" role="alert">{error}</p>}
         <button class="btn full" type="submit">Save run</button>
       </form>
     </Sheet>
   );
 }
 
-export function FeelSheet() {
-  return <Sheet title="Check in"><FeelCheckin /></Sheet>;
+export function FeelSheet({ day }: { day?: string }) {
+  return <Sheet title="Check in" sub={day && day !== today.get() ? niceDate(day) : undefined}><FeelCheckin day={day} /></Sheet>;
 }
 
 export function PickerSheet({ day }: { day: string }) {
@@ -239,6 +251,13 @@ export function MuscleSheet({ muscle, day }: { muscle: Muscle; day: string }) {
   const store = useStore();
   const s = muscleStatus(store.db, muscle, day);
   const session = new Set(sessionFor(store.db, day).exercises.map((x) => x.name.toLowerCase()));
+  const lifting = isLiftKind(plannedKind(store.db, day));
+  const add = (n: string) => {
+    const kind = addExercise(store, day, n, undefined, liftingKindFor(n, musclesFor));
+    toast("Added " + n + (!lifting && kind ? " · " + DAY_KINDS[kind].name + " day" : ""));
+    closeSheet();
+    goTab("train");
+  };
   return (
     <Sheet title={MUSCLE_NAMES[muscle]} sub={s.lastDay ? "Last trained " + niceDate(s.lastDay) : "Nothing logged yet"}>
       <div class="stats">
@@ -254,11 +273,12 @@ export function MuscleSheet({ muscle, day }: { muscle: Muscle; day: string }) {
       <p class="eyebrow">Exercises that hit it</p>
       <div class="chips">
         {s.library.map((n) => (
-          <button key={n} class="chip" disabled={session.has(n.toLowerCase())} onClick={() => { addExercise(store, day, n); toast("Added " + n); closeSheet(); goTab("train"); }}>
+          <button key={n} class="chip" disabled={session.has(n.toLowerCase())} onClick={() => add(n)}>
             {session.has(n.toLowerCase()) ? <Icon name="check" size={13} /> : "+"} {n}
           </button>
         ))}
       </div>
+      {!lifting && <p class="muted small">Not a lifting day yet. Adding an exercise makes it one, matched to the exercise.</p>}
     </Sheet>
   );
 }
@@ -276,8 +296,9 @@ export function PlanSheet({ d }: { d?: string }) {
         e.preventDefault();
         const miles = parseFloat(mi);
         if (!date || isNaN(miles)) return toast("Need a date and miles");
-        if (existing && d && date !== d) editPlan(store, d, null); // moved to another day
-        editPlan(store, date, { type, mi: miles, note: note.trim() });
+        if (!date || isNaN(miles) || miles <= 0) return toast("Need a date and miles");
+        if (existing && d && date !== d) moveRun(store, d, date, { type, mi: miles, note: note.trim() }); // keeps the workout's steps
+        else editPlan(store, date, { type, mi: miles, note: note.trim() });
         closeSheet();
         toast(existing ? "Plan updated" : "Run added");
       }}>
@@ -328,7 +349,7 @@ export function ShoeSheet({ id }: { id?: string }) {
           editShoes(store, (shoes, db) => {
             const cur = shoes.find((s) => s.id === id);
             if (cur) cur.retired = true;
-            if (db.settings.defaultShoe === id || (!db.settings.defaultShoe && id === "evo")) db.settings.defaultShoe = shoes.find((s) => !s.retired)?.id || null;
+            if (db.settings.defaultShoe === id || (!db.settings.defaultShoe && id === "evo")) setDefaultShoe(db, shoes.find((s) => !s.retired)?.id || null);
           });
           closeSheet();
         }}>Retire this pair</button>

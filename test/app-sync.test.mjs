@@ -134,14 +134,81 @@ test("a lagging KV read does not undo what was just saved", async () => {
   assertHistory(server.state());
 });
 
-test("an old tab overwriting the cloud is repaired by the next sync", async () => {
+test("an old cached tab that sends no revision can't overwrite the cloud", async () => {
   const server = backend(history());
   const phone = await synced(server);
   await phone.logLift("Press", 135, 5);
-  await server.put({ log: {}, weights: [], waist: [], lifts: [], runs: [], food: {}, dtype: {}, meta: { updated: Date.now() + 5000 } });
+  const blind = await server.put({ log: {}, weights: [], waist: [], lifts: [], runs: [], food: {}, dtype: {}, meta: { updated: Date.now() + 5000 } });
+  assert.equal(blind.status, 409);
+  const body = await blind.json();
+  assert.ok(Number(body.rev) >= 1 && has(body.state, "Press")); // it gets the current copy to merge with instead
   await phone.foreground();
   assertHistory(server.state());
   assert.ok(has(server.state(), "Press"));
+});
+
+test("the classic app sends the revision it read, and on 409 merges with the newer copy and saves again", async () => {
+  const server = backend(history());
+  const desktop = await synced(server);
+  const sent = [], statuses = [];
+  let interleave = null;
+  // the phone's own view of the server: records its saves, and lets the desktop save between its read and write
+  const phoneServer = { ...server, request: async (url, init = {}) => {
+    const isPut = new URL(url).pathname === "/state" && init.method === "PUT";
+    if (isPut) {
+      sent.push(new Headers(init.headers).get("X-State-Rev"));
+      if (interleave) { const run = interleave; interleave = null; await run(); }
+    }
+    const r = await server.request(url, init);
+    if (isPut) statuses.push(r.status);
+    return r;
+  } };
+  const phone = await device(phoneServer).open();
+  await phone.connect();
+  const rev = Number((await server.get()).headers.get("X-State-Rev"));
+  interleave = () => desktop.logLift("Press", 135, 5);
+  await phone.logLift("Row", 155, 8);
+  assert.deepEqual(statuses, [409, 200]);
+  assert.equal(sent[0], String(rev)); // the revision from its read, not a blind save
+  assert.equal(sent[1], String(rev + 1)); // then the revision the 409 handed back
+  const cloud = server.state();
+  assert.ok(has(cloud, "Press") && has(cloud, "Row"));
+  assert.ok(has(phone.local(), "Press"));
+  assertHistory(cloud);
+  assert.deepEqual(phone.errors, []);
+});
+
+test("the classic app: two 409s in a row never undo the other device's newer value", async () => {
+  const server = backend(history());
+  const cal = () => server.state().settings.targets.train.cal;
+  /* another device saves between this phone's read and write: one setting goes 2000 -> 2001 -> 2002 */
+  const otherDevice = (n) => async () => {
+    const r = await server.get();
+    const doc = await r.json();
+    doc.settings.targets.train.cal = n;
+    doc.meta.updated = Math.max(Date.now(), doc.meta.updated + 1); // as Sync.stamp does
+    assert.equal((await server.put(doc, { "X-State-Rev": r.headers.get("X-State-Rev") })).status, 200);
+  };
+  let interleave = [];
+  const statuses = [];
+  const phoneServer = { ...server, request: async (url, init = {}) => {
+    const isPut = new URL(url).pathname === "/state" && init.method === "PUT";
+    if (isPut && interleave.length) await interleave.shift()();
+    const r = await server.request(url, init);
+    if (isPut) statuses.push(r.status);
+    return r;
+  } };
+  // a phone whose clock runs ahead, so it wins real conflicts: the other device's value must not look like one
+  const ahead = { ...history(), meta: { updated: Date.now() + 600_000 } };
+  const phone = await device(phoneServer, new Map([["platform.v2", JSON.stringify(ahead)]])).open();
+  await phone.connect();
+  statuses.length = 0;
+  interleave = [otherDevice(2001), otherDevice(2002)];
+  await phone.logLift("Row", 155, 8);
+  assert.deepEqual(statuses, [409, 409, 200]);
+  assert.equal(cal(), 2002);
+  assert.equal(phone.local().settings.targets.train.cal, 2002);
+  assert.ok(has(server.state(), "Row"));
 });
 
 test("a deleted lift stays deleted on every device", async () => {

@@ -1,7 +1,7 @@
 /* The conversation with Rocky: sending, applying what he asks for, and voice. Lives outside the
  * sheet so closing it mid-reply loses nothing. */
 import { refreshCoachCard, store, today, toast } from "../data/app";
-import { applyAction, chatContext, stampText, type CoachAction } from "../domain/coach";
+import { chatTurn, trimChat } from "../domain/coach";
 import { atom } from "../ui/atom";
 import { dictate, Recognition, type Dictation } from "../ui/speech";
 
@@ -11,39 +11,47 @@ export const mic = atom<"idle" | "listening" | "speaking">("idle");
 
 let conversation = false; // tap the mic once: listen, answer out loud, listen again
 let dictation: Dictation | null = null;
+let listenTimer = 0;
+let voiceEpoch = 0; // bumped when the sheet closes: replies that land later stay silent
 
+/* the chat lives on the device too, so it is capped (sync.js keeps the same window in the cloud) */
 const push = (role: "user" | "assistant" | "act" | "bot", content: string) =>
-  store.cache((db) => { db.chat.push({ role, content, ts: Date.now() }); });
+  store.cache((db) => { db.chat.push({ role, content, ts: Date.now() }); db.chat = trimChat(db.chat); });
+
+const FAILED: Record<string, string> = {
+  timeout: "Rocky took too long to answer, so I stopped waiting. Try again.",
+  auth: "The backend rejected the sync token. Check it in settings.",
+  offline: "Connect cloud sync first (settings). The coach runs through your synced backend.",
+};
 
 export async function send(text = draft.get(), viaVoice = false) {
   const content = text.trim();
   if (!content || thinking.get()) return;
-  if (!store.connected()) return push("bot", "Connect cloud sync first (settings). The coach runs through your synced backend.");
+  if (!store.connected()) return push("bot", FAILED.offline);
+  const day = today.get(); // before any await: a reply after midnight still belongs to this day
+  const epoch = voiceEpoch;
   push("user", content);
   draft.set("");
   thinking.set(true);
-  const messages = store.db.chat
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => ({ role: m.role, content: (m.role === "user" && m.ts ? "[" + stampText(m.ts) + "] " : "") + m.content }));
-  const out = await store.api<{ reply?: string; actions?: CoachAction[] }>("/ai/chat", {
-    messages, context: chatContext(store, today.get()), memory: store.db.memory, tone: store.db.settings.coachTone || "encouraging", voice: viaVoice,
-  });
-  thinking.set(false);
-  if (!out) {
-    push("bot", "Something went wrong reaching the coach. Try again.");
-    if (viaVoice) speak("Sorry, I couldn't reach the server. Try again.", false);
+  let turn: Awaited<ReturnType<typeof chatTurn>>;
+  try {
+    turn = await chatTurn(store, day, { voice: viaVoice });
+  } catch {
+    turn = { ok: false, notes: [], felt: false, error: "network" };
+  } finally {
+    thinking.set(false); // always, or a failed call would lock the coach on "thinking"
+  }
+  const spoken = epoch === voiceEpoch;
+  if (!turn.ok) {
+    push("bot", FAILED[turn.error || ""] || "Something went wrong reaching the coach. Try again.");
+    if (viaVoice && spoken) speak("Sorry, I couldn't reach the server. Try again.", false);
     return;
   }
-  if (out.reply) push("assistant", out.reply);
-  let felt = false;
-  for (const action of out.actions || []) {
-    const note = applyAction(store, today.get(), action);
-    if (note) push("act", note);
-    felt ||= action.tool === "log_feel";
-  }
+  if (turn.reply) push("assistant", turn.reply);
+  turn.notes.forEach((note) => push("act", note));
   store.save();
-  if (felt) void refreshCoachCard(true);
-  if (out.reply && (viaVoice || store.db.settings.voiceReplies)) speak(out.reply, viaVoice && conversation);
+  if (turn.felt && day === today.get()) void refreshCoachCard(true);
+  if (spoken && turn.reply && (viaVoice || store.db.settings.voiceReplies)) speak(turn.reply, viaVoice && conversation);
 }
 
 /* ---------- voice ---------- */
@@ -82,7 +90,10 @@ function deviceVoice() {
 function finished(turn: number, thenListen: boolean) {
   if (turn !== speaking) return;
   mic.set("idle");
-  if (thenListen && conversation) window.setTimeout(listen, 250);
+  if (thenListen && conversation) {
+    window.clearTimeout(listenTimer);
+    listenTimer = window.setTimeout(() => { if (conversation) listen(); }, 250);
+  }
 }
 
 export function speakOnDevice(text: string, thenListen: boolean) {
@@ -145,9 +156,13 @@ function stopSpeaking() {
   if (mic.get() === "speaking") mic.set("idle");
 }
 
+/* Closing the coach: stop talking, stop listening, and cancel a listen that was about to restart. */
 export function stopVoice() {
   conversation = false;
+  voiceEpoch++;
+  window.clearTimeout(listenTimer);
   stopSpeaking();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
   dictation?.abort();
   dictation = null;
   mic.set("idle");
@@ -155,6 +170,7 @@ export function stopVoice() {
 
 function listen() {
   if (thinking.get()) return;
+  dictation?.abort();
   dictation = dictate({
     silenceMs: 1600, // about this much quiet means he's done talking
     onText: (t) => draft.set(t),

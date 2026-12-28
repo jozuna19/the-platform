@@ -1,7 +1,8 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { closeSheet } from "../data/app";
 import { Icon } from "./icons";
+import { stepperValue } from "./input";
 
 export function Card({ title, right, children, brackets, class: cls = "", accent }: {
   title?: ComponentChildren; right?: ComponentChildren; children?: ComponentChildren; brackets?: boolean; class?: string; accent?: "ember" | "cyan" | "emerald";
@@ -54,18 +55,31 @@ export function Sheet({ title, sub, children, full, actions, onClose = closeShee
   );
 }
 
+/* Number field with − and + buttons. Every keystroke reaches onChange (onInput), so tapping LOG SET
+ * right after typing saves what was typed: iOS Safari doesn't blur the field, or fire change, on that tap. */
 export function Stepper({ label, value, step, min = 0, unit, onChange }: {
   label: string; value: number; step: number; min?: number; unit?: string; onChange: (v: number) => void;
 }) {
   const clamp = (v: number) => Math.max(min, Math.round(v * 100) / 100);
+  const [text, setText] = useState<string | null>(null); // what is typed, while it differs from value
+  useEffect(() => { if (text !== null && stepperValue(text, min) !== value) setText(null); }, [value]);
+  const bump = (v: number) => { setText(null); onChange(clamp(v)); };
   return (
     <div class="stepper">
-      <button type="button" aria-label={"Less " + label} onClick={() => onChange(clamp(value - step))}><Icon name="minus" size={16} /></button>
+      <button type="button" aria-label={"Less " + label} onClick={() => bump(value - step)}><Icon name="minus" size={16} /></button>
       <label>
-        <input type="number" inputMode="decimal" aria-label={label} value={value} onChange={(e) => onChange(clamp(parseFloat((e.target as HTMLInputElement).value) || 0))} onFocus={(e) => (e.target as HTMLInputElement).select()} />
+        <input type="number" inputMode="decimal" aria-label={label} value={text ?? value}
+          onInput={(e) => {
+            const raw = (e.target as HTMLInputElement).value;
+            setText(raw);
+            const v = stepperValue(raw, min);
+            if (v !== null) onChange(v);
+          }}
+          onBlur={() => setText(null)}
+          onFocus={(e) => (e.target as HTMLInputElement).select()} />
         <span>{unit || label}</span>
       </label>
-      <button type="button" aria-label={"More " + label} onClick={() => onChange(clamp(value + step))}><Icon name="plus" size={16} /></button>
+      <button type="button" aria-label={"More " + label} onClick={() => bump(value + step)}><Icon name="plus" size={16} /></button>
     </div>
   );
 }

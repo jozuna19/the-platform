@@ -34,13 +34,59 @@ export function hms(sec: number) {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
 }
+/* "h:mm:ss" or "m:ss" (2 parts are always minutes and seconds). Null for anything else:
+ * empty, negative, letters, or minutes/seconds past 59 after the first part. */
 export function parseHms(s: string): number | null {
-  const p = String(s || "").trim().split(":").map(Number);
-  if (p.some(isNaN) || !p.length) return null;
-  return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p.length === 2 ? p[0] * 60 + p[1] : null;
+  const t = String(s ?? "").trim();
+  if (!/^\d+(\.\d+)?(:\d{1,2}(\.\d+)?){1,2}$/.test(t)) return null;
+  const p = t.split(":").map(Number);
+  if (p.slice(1).some((x) => x >= 60)) return null;
+  const sec = p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+  return sec > 0 ? sec : null;
 }
-export const mmss = (sec: number) => Math.floor(sec / 60) + ":" + String(Math.round(sec % 60)).padStart(2, "0");
-export const fmtPace = (sec?: number | null) => (!sec ? "—" : mmss(sec));
+/* A race goal or result. For a half marathon or longer, "4:30" means 4 h 30 min, never 4 min 30 s;
+ * a full "4:30:00" works for any distance. Times that are impossible for the distance are rejected. */
+export function parseRaceTime(s: string, mi: number): number | null {
+  const t = String(s ?? "").trim();
+  const long = mi >= 13;
+  let sec: number | null;
+  if (long && /^\d{1,2}:\d{2}$/.test(t)) {
+    const [h, m] = t.split(":").map(Number);
+    sec = m < 60 && h * 60 + m > 0 ? h * 3600 + m * 60 : null;
+  } else sec = parseHms(t);
+  if (sec == null || !mi) return sec;
+  const pace = sec / mi; // seconds per mile
+  return pace >= 180 && pace <= 1800 ? sec : null; // 3:00/mi to 30:00/mi
+}
+export const raceTimeHint = (mi: number) => (mi >= 26 ? "4:30:00 or 4:30" : mi >= 13 ? "2:15:00 or 2:15" : mi >= 6 ? "55:00" : "28:30");
+/* A run's time as typed in the log: a bare number is minutes ("42" = 42:00), "mm:ss" or "h:mm:ss". */
+export function parseRunTime(s: string): number | null {
+  const t = String(s ?? "").trim();
+  if (/^\d+(\.\d+)?$/.test(t)) { const min = Number(t); return min > 0 ? Math.round(min * 60) : null; }
+  return parseHms(t);
+}
+export type ManualRunCheck = { ok: true; mi: number; sec: number; t: string } | { ok: false; error: string };
+/* validates the Log a run form; t is stored as h:mm:ss / m:ss so every app reads it the same way */
+export function checkManualRun(miles: string, time: string): ManualRunCheck {
+  const mi = Number(String(miles ?? "").trim());
+  if (!String(miles ?? "").trim() || !isFinite(mi)) return { ok: false, error: "Enter the distance in miles." };
+  if (mi <= 0) return { ok: false, error: "Distance must be more than 0 miles." };
+  if (mi > 200) return { ok: false, error: "That distance looks wrong. Enter miles, like 3.1." };
+  if (!String(time ?? "").trim()) return { ok: false, error: "Enter a time: 42 for 42 minutes, 42:30, or 1:05:00." };
+  const sec = parseRunTime(time);
+  if (!sec) return { ok: false, error: "That time isn't valid. Use 42 for 42 minutes, 42:30, or 1:05:00." };
+  const pace = sec / mi;
+  if (pace < 180) return { ok: false, error: "That's faster than 3:00/mi. Check the time (42 means 42 minutes)." };
+  if (pace > 3600) return { ok: false, error: "That's slower than 60:00/mi. Check the distance and time." };
+  return { ok: true, mi: Math.round(mi * 100) / 100, sec, t: hms(sec) };
+}
+/* m:ss, rounding the whole number of seconds first so 599.6 s is 10:00, never 9:60 */
+export const mmss = (sec: number) => {
+  if (!isFinite(sec) || sec < 0) return "—";
+  const s = Math.round(sec);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+export const fmtPace = (sec?: number | null) => (!sec || !isFinite(sec) ? "—" : mmss(sec));
 export const fmtMin = (min: number) => { const m = Math.round(min); return m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + " min"; };
 export function fmtSec(s: number) {
   s = Math.round(s || 0);
@@ -48,9 +94,8 @@ export function fmtSec(s: number) {
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
 }
 export function manualPace(mi: number, t: string) {
-  const p = String(t).split(":").map(Number);
-  if (p.some(isNaN) || !mi) return "—";
-  const sec = p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p.length === 2 ? p[0] * 60 + p[1] : p[0];
+  const sec = parseRunTime(t);
+  if (!sec || !mi || !isFinite(mi) || mi <= 0) return "—";
   return mmss(sec / mi);
 }
 
@@ -60,17 +105,23 @@ export const RACES: Race[] = [
   { d: "2026-10-18", name: "Miche 5K", where: "Piedmont Park", dist: "5K" },
   { d: "2026-10-25", name: "PNC Atlanta 10 Miler", where: "Atlantic Station · Buckhead loop", dist: "10 mi" },
   { d: "2026-10-31", name: "Día de Muertos 5K", where: "Plaza Fiesta · Chamblee", dist: "5K" },
-  { d: "2026-11-26", name: "Thanksgiving Half Marathon", where: "Center Parc Stadium", dist: "13.1 mi", goal: true },
-  { d: "2027-03-07", name: "Atlanta Marathon Weekend", where: "The Home Depot Backyard", dist: "26.2 or 13.1 mi (TBD)" },
+  { d: "2026-11-26", name: "Thanksgiving Half Marathon", where: "Center Parc Stadium", dist: "13.1 mi" },
+  /* the goal race: the full 26.2, locked so it can never be read as a half */
+  { d: "2027-03-07", name: "Atlanta Marathon Weekend", where: "The Home Depot Backyard", dist: "26.2 mi", goal: true },
 ];
 export const MARATHON_DAY = "2027-03-07";
+export const MARATHON_NAME = "Atlanta Marathon Weekend";
+/* what older builds shipped as the marathon's distance; never a choice John made */
+const LEGACY_MARATHON_DIST = "26.2 or 13.1 mi (TBD)";
 export function racesAll(db: Doc): Race[] {
   const out: Record<string, Race> = {};
-  RACES.forEach((r) => (out[r.name] = r));
+  RACES.forEach((r) => (out[r.name] = { ...r }));
   Object.entries(db.races || {}).forEach(([name, o]) => {
     if (!o) return;
     if (o.removed) { delete out[name]; return; }
-    out[name] = { ...(out[name] || {}), ...o, name } as Race;
+    const saved = { ...o };
+    if (saved.dist === LEGACY_MARATHON_DIST) delete saved.dist; // a stored copy of the old default, not an edit
+    out[name] = { ...(out[name] || {}), ...saved, name } as Race;
   });
   return Object.values(out).sort((a, b) => (a.d < b.d ? -1 : 1));
 }
@@ -125,7 +176,8 @@ export function planFor(db: Doc, k: string): PlannedRun | null {
   if (o.removed) return null;
   return {
     d: k, type: o.type || base?.type || "easy", mi: o.mi != null ? +o.mi : base?.mi || 3,
-    note: o.note != null ? o.note : base?.note || "", steps: o.type && o.type !== base?.type ? null : base?.steps, edited: true,
+    note: o.note != null ? o.note : base?.note || "",
+    steps: o.steps !== undefined ? o.steps : o.type && o.type !== base?.type ? null : base?.steps, edited: true,
   };
 }
 /* Once the plan has run out, the weekly split still says which days are for running.
@@ -158,11 +210,27 @@ export function editPlan(store: Store, d: string, change: PlanEdit) {
     db.runPlan ||= {};
     if (change === null || change.removed) { db.runPlan[d] = { removed: true }; return; }
     const cur = planFor(db, d);
-    db.runPlan[d] = {
+    const edit: Exclude<PlanEdit, null | { removed: true }> = {
       type: change.type || cur?.type || "easy",
       mi: change.mi != null ? +change.mi : cur?.mi || 3,
       note: change.note != null ? String(change.note) : cur?.note || "",
     };
+    if (change.steps !== undefined) edit.steps = change.steps;
+    db.runPlan[d] = edit;
+  });
+}
+/* Moves a planned run to another day, keeping its structured workout (unless the type changes). */
+export function moveRun(store: Store, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}) {
+  const cur = planFor(store.db, from);
+  if (!cur || from === to) {
+    if (cur) editPlan(store, from, change);
+    return;
+  }
+  const type = change.type || cur.type;
+  editPlan(store, from, null);
+  editPlan(store, to, {
+    type, mi: change.mi ?? cur.mi, note: change.note ?? cur.note,
+    steps: type === cur.type && cur.steps?.length ? cur.steps.map((x) => ({ ...x })) : null,
   });
 }
 export const planLabel = (p: PlannedRun) =>
@@ -199,23 +267,32 @@ export function trainStreak(s: Strava, today: string) {
 }
 
 /* ---------- fitness and pace zones ---------- */
+/* Fitness is the best (highest-VDOT) qualifying effort: his reference result, or a run on a race day
+ * after it that was the race itself (flagged a race on Strava, or about the race's distance). Warm-ups,
+ * cool-downs and runs that bundle the race with easy miles all score lower, so they never win. */
 export function runFitness(db: Doc, strava: Strava) {
   const prof = db.runProfile;
   if (!prof?.ref) return null;
+  const refDate = prof.ref.date || prof.created || "";
   let best: { vdot: number; label: string; date: string; fromRace?: boolean } =
-    { vdot: vdotFrom(prof.ref.m, prof.ref.sec), label: prof.ref.label, date: prof.ref.date || prof.created };
+    { vdot: vdotFrom(prof.ref.m, prof.ref.sec), label: prof.ref.label, date: refDate };
+  if (!isFinite(best.vdot)) best = { ...best, vdot: 0 };
   const raceDays: Record<string, Race> = {};
   racesAll(db).forEach((r) => (raceDays[r.d] = r));
   strava.acts.filter(isRunAct).forEach((a) => {
     const r = raceDays[a.date];
-    if (!r || a.date <= (best.date || "") || a.mi < 2.9) return;
-    best = { vdot: vdotFrom(a.mi * 1609.34, a.min * 60), label: (r.name || "Race") + " · " + a.mi.toFixed(2) + " mi in " + hms(a.min * 60), date: a.date, fromRace: true };
+    if (!r || a.date <= refDate || a.mi < 2.9 || !(a.min > 0)) return;
+    const raceMi = distMi(r.dist || r.name);
+    if (a.workoutType !== 1 && Math.abs(a.mi - raceMi) > Math.max(0.35, raceMi * 0.08)) return;
+    const vdot = vdotFrom(a.mi * 1609.34, a.min * 60);
+    if (!isFinite(vdot) || vdot <= best.vdot) return;
+    best = { vdot, label: (r.name || "Race") + " · " + a.mi.toFixed(2) + " mi in " + hms(a.min * 60), date: a.date, fromRace: true };
   });
-  return best;
+  return best.vdot > 0 ? best : null;
 }
 export type Zones = Record<string, [number, number]>;
 export function paceZones(vdot: number | null): Zones | null {
-  if (!vdot) return null;
+  if (!vdot || !isFinite(vdot) || vdot <= 0) return null;
   const hm = predictSec(vdot, 21097.5) / 13.1094;
   return {
     E: [spm(velAt(vdot, 0.74)), spm(velAt(vdot, 0.62))],
@@ -227,16 +304,28 @@ export function paceZones(vdot: number | null): Zones | null {
   };
 }
 export const ZONE_NAME: Record<string, string> = { E: "Easy", L: "Long-run easy", HM: "Half pace", T: "Threshold", I: "Interval", R: "Repetition", G: "Goal race pace" };
+/* the goal race's distance; the marathon when there is no race ahead */
+export const goalMi = (db: Doc, today: string) => distMi(goalRace(db, today)?.dist || "26.2 mi");
+/* Pace zones, always with G (goal race pace): from his goal time, or for a "best effort" plan from what
+ * his fitness predicts for the goal race. */
 export function curZones(db: Doc, strava: Strava, today: string): Zones | null {
   const f = runFitness(db, strava);
   const z = f ? paceZones(f.vdot) : null;
-  if (z && db.runProfile?.goalSec) {
-    const g = db.runProfile.goalSec / distMi(goalRace(db, today)?.dist || "13.1 mi");
-    z.G = [g - 4, g + 4];
-  }
+  if (!z) return null;
+  const mi = goalMi(db, today), goalSec = db.runProfile?.goalSec;
+  const g = goalSec && goalSec > 0 ? goalSec / mi : predictSec(f!.vdot, mi * 1609.34) / mi;
+  if (isFinite(g) && g > 0) z.G = [g - 4, g + 4];
   return z;
 }
-export const zoneTxt = (code: string, z: Zones | null) => (z?.[code] ? mmss(z[code][0]) + "–" + mmss(z[code][1]) + "/mi" : "");
+export const zoneTxt = (code: string, z: Zones | null) =>
+  z?.[code] && isFinite(z[code][0]) && isFinite(z[code][1]) ? mmss(z[code][0]) + "–" + mmss(z[code][1]) + "/mi" : "";
+/* how each zone feels, for when there are no numbers (no fitness result yet) */
+export const ZONE_FEEL: Record<string, string> = {
+  E: "conversational", L: "easy, conversational", HM: "half-marathon effort", T: "comfortably hard",
+  I: "hard, about 5K effort", R: "fast and relaxed", G: "goal race effort",
+};
+/* a zone's pace, or how it should feel: never blank */
+export const paceTxt = (code: string, z: Zones | null) => zoneTxt(code, z) || ZONE_FEEL[code] || "by feel";
 
 /* ---------- workouts ---------- */
 function wkSteps(kind: string, lvl: number): { name: string; type: RunType; steps: Step[] } {
@@ -261,24 +350,25 @@ function stepMiles(s: Step, z: Zones | null) {
   return work + (s.n! - 1) * 0.2;
 }
 export function stepTxt(s: Step, z: Zones | null) {
-  if (s.k === "wu") return "Warm up " + s.mi + " mi easy (" + zoneTxt("E", z) + ")";
+  if (s.k === "wu") return "Warm up " + s.mi + " mi easy (" + paceTxt("E", z) + ")";
   if (s.k === "cd") return "Cool down " + s.mi + " mi easy";
-  if (s.k === "easy") return (s.mi ? s.mi + " mi " : "") + "easy (" + zoneTxt("E", z) + ")";
+  if (s.k === "easy") return (s.mi ? s.mi + " mi " : "") + "easy (" + paceTxt(s.z === "L" ? "L" : "E", z) + ")";
   if (s.k === "strides") return s.n + " × 20s strides, quick and relaxed, walk back";
   const len = s.dist ? (s.dist % 1609 === 0 ? (s.dist / 1609.34).toFixed(0) + " mi" : s.dist === 2414 ? "1.5 mi" : s.dist === 4828 ? "3 mi" : s.dist + "m") : s.min + " min";
-  return (s.n! > 1 ? s.n + " × " : "") + len + " @ " + ZONE_NAME[s.z!] + " " + zoneTxt(s.z!, z) + (s.rest && s.n! > 1 ? " · " + s.rest + " between" : "");
+  const zone = s.z || "T";
+  return (s.n! > 1 ? s.n + " × " : "") + len + " @ " + (ZONE_NAME[zone] || "Workout pace") + " " + paceTxt(zone, z) + (s.rest && s.n! > 1 ? " · " + s.rest + " between" : "");
 }
 /* how to punch it into the Ultra */
 export function watchTxt(p: PlannedRun, z: Zones | null, goalSec?: number | null) {
   if (!p.steps?.length) {
     if (p.type === "race") return "Outdoor Run → set a Pacer for " + p.mi + " mi" + (goalSec && p.mi >= 13 ? " at " + hms(goalSec) : "") + ". Turn on Track Detection only at a track.";
-    if (p.type === "easy" || p.type === "long" || p.type === "shake") return "Outdoor Run → Custom → Work " + p.mi + " mi, Pace alert " + zoneTxt(p.type === "long" ? "L" : "E", z).replace("/mi", "") + " (range). Also add a Heart Rate Zone 2 alert if you'd rather run by feel.";
+    if (p.type === "easy" || p.type === "long" || p.type === "shake") return "Outdoor Run → Custom → Work " + p.mi + " mi, Pace alert " + paceTxt(p.type === "long" ? "L" : "E", z).replace("/mi", "") + " (range). Also add a Heart Rate Zone 2 alert if you'd rather run by feel.";
     return "";
   }
   const out = p.steps.map((s) => {
     if (s.k === "wu") return "Warmup: " + s.mi + " mi";
     if (s.k === "cd") return "Cooldown: " + s.mi + " mi";
-    if (s.k === "rep") return "Work: " + (s.dist ? (s.dist / 1609.34 >= 1 ? (s.dist / 1609.34).toFixed(1) + " mi" : s.dist + " m") : s.min + " min") + ", pace alert " + zoneTxt(s.z!, z).replace("/mi", "") + (s.n! > 1 ? " · Recovery: " + (s.rest || "2 min") + " · Repeat ×" + s.n : "");
+    if (s.k === "rep") return "Work: " + (s.dist ? (s.dist / 1609.34 >= 1 ? (s.dist / 1609.34).toFixed(1) + " mi" : s.dist + " m") : s.min + " min") + ", pace alert " + paceTxt(s.z || "T", z).replace("/mi", "") + (s.n! > 1 ? " · Recovery: " + (s.rest || "2 min") + " · Repeat ×" + s.n : "");
     if (s.k === "strides") return "Work: 20 s fast + Recovery 60 s · Repeat ×" + s.n;
     return "Work: " + (s.mi || "most of the run") + " mi easy";
   });
@@ -288,10 +378,10 @@ export function paceFor(p: PlannedRun | null, z: Zones | null) {
   if (!p) return "";
   if (!z) return RUN_TYPE[p.type]?.pace || "";
   if (p.type === "race") return "race it hard";
-  if (p.type === "long") return "easy " + zoneTxt("L", z);
-  if (p.type === "easy" || p.type === "shake") return "easy " + zoneTxt("E", z);
+  if (p.type === "long") return "easy " + paceTxt("L", z);
+  if (p.type === "easy" || p.type === "shake") return "easy " + paceTxt("E", z);
   const rep = p.steps?.find((s) => s.k === "rep");
-  return rep ? ZONE_NAME[rep.z!] + " " + zoneTxt(rep.z!, z) : RUN_TYPE[p.type]?.pace || "";
+  return rep ? (ZONE_NAME[rep.z || "T"] || "Workout pace") + " " + paceTxt(rep.z || "T", z) : RUN_TYPE[p.type]?.pace || "";
 }
 
 /* ---------- generator ---------- */
@@ -384,6 +474,9 @@ export function rebuildRunPlan(store: Store, today: string) {
   if (!db.runProfile) return 0;
   db.genPlan = genRunPlan(db, store.strava, today, db.runProfile);
   Object.keys(db.runPlan || {}).forEach((d) => { if (d >= today) db.runPlan[d] = null; });
+  // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and the
+  // red-recovery downgrade can apply to the new plan
+  if (db.readyApplied?.[today]) db.readyApplied[today] = null;
   db.runProfile.builtAt = Date.now();
   store.save();
   return db.genPlan.length;
@@ -478,11 +571,35 @@ export function editShoes(store: Store, fn: (shoes: Shoe[], db: Doc) => void) {
     fn(db.shoes, db);
   });
 }
-export function shoeOf(db: Doc, a: { id: number; date: string }): string | null {
+/* local wall-clock "YYYY-MM-DDTHH:MM", comparable with a Strava start_date_local */
+export const wallNow = (now = new Date()) =>
+  now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0") +
+  "T" + String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+/* Makes `id` the default pair from `at` on. Runs before that keep the pair that was the default then:
+ * a new default never takes over his history. */
+export function setDefaultShoe(db: Doc, id: string | null, at = wallNow()) {
+  const prev = defaultShoeId(db);
+  if (id === db.settings.defaultShoe || (id === prev && db.settings.defaultShoe === undefined)) return;
+  const hist = (db.settings.shoeHistory ||= []);
+  if (!hist.length) hist.push({ id: prev, from: "" }); // everything so far stays on the old default
+  hist.push({ id, from: at });
+  db.settings.defaultShoe = id;
+}
+/* the default pair when a run started */
+function defaultAt(db: Doc, when: string): string | null {
+  const hist = db.settings.shoeHistory;
+  if (!hist?.length) return defaultShoeId(db);
+  let id = hist[0].id;
+  for (const h of hist) if (h.from <= when) id = h.id;
+  return id;
+}
+export function shoeOf(db: Doc, a: { id: number; date: string; start?: string | null }): string | null {
   const s = db.runShoe?.[a.id];
   if (s === "none") return null;
   if (s) return s;
-  const def = shoesOf(db).find((x) => x.id === defaultShoeId(db));
+  const when = (a.start || a.date || "").slice(0, 16);
+  const id = defaultAt(db, when);
+  const def = id ? shoesOf(db).find((x) => x.id === id) : undefined;
   return def && a.date >= def.added ? def.id : null;
 }
 export function shoeMiles(db: Doc, strava: Strava) {
