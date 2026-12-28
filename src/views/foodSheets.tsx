@@ -1,39 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { closeSheet, today, toast, useStore } from "../data/app";
 import { mdlite, weekStats } from "../domain/coach";
-import { addFoods, cleanTargets, createLatest, DEFAULT_TARGETS, scaleMacros, targetValue, type Staple } from "../domain/food";
-import type { Food, Macros, Targets } from "../data/types";
+import {
+  addFoods, applyFoodEdit, cleanTargets, createLatest, DEFAULT_TARGETS, editFood, MEALS, mealItems, mealOf, saveMealFromSlot, scaleMacros, servingsValue,
+  stapleFood, targetValue, type FoodEditInput, type Staple,
+} from "../domain/food";
+import type { Food, Macros, MealSlot, Targets } from "../data/types";
 import { Icon } from "../ui/icons";
-import { Sheet, Skeleton, Stat } from "../ui/kit";
+import { Segmented, Sheet, Skeleton, Stat } from "../ui/kit";
 import { dictate, Recognition, type Dictation } from "../ui/speech";
 
 const value = (e: Event) => (e.target as HTMLInputElement).value;
 const macroLine = (m: Macros) => `${Math.round(m.cal)} kcal · ${Math.round(m.protein)}g protein · ${Math.round(m.carbs)}C · ${Math.round(m.fat)}F · ${Math.round(m.fiber)} fib`;
 const toMacros = (x: any): Macros => ({ cal: +x.cal || 0, protein: +x.protein || 0, carbs: +x.carbs || 0, fat: +x.fat || 0, fiber: +x.fiber || 0 });
 
+/* One staple: defaults to one serving, scaled by a servings multiplier so the macros stay proportional. */
 export function AmountSheet({ staple: s, day }: { staple: Staple; day: string }) {
   const store = useStore();
-  const [amount, setAmount] = useState("");
-  const [unit, setUnit] = useState<"g" | "oz">("g");
-  const n = parseFloat(amount) || 0;
-  const grams = s.u === "g" ? (unit === "oz" ? n * 28.3495 : n) : n * (s.g || 1);
-  const macros = scaleMacros(s.per, grams);
+  const [amount, setAmount] = useState("1");
+  const n = servingsValue(amount);
+  const macros = scaleMacros(s.per, n ?? 0);
+  const bump = (d: number) => setAmount(String(Math.max(0.5, Math.round(((n ?? 1) + d) * 2) / 2)));
   return (
-    <Sheet title={s.n} sub={s.note}>
+    <Sheet title={s.n} sub={"1 serving = " + s.serving}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        if (!grams) return;
-        const amt = s.u === "g" ? Math.round(n) + " " + unit : amount + " " + s.u + (n > 1 ? "s" : "");
-        addFoods(store, day, [{ name: s.n, amt, ...macros }], "staple");
+        if (!n) return;
+        addFoods(store, day, [stapleFood(s, n)], "staple");
         closeSheet();
         toast("Logged " + Math.round(macros.protein) + "g protein");
       }}>
-        <div class="row gap">
-          <input class="mono grow2" type="number" step="any" min="0" inputMode="decimal" autoFocus aria-label="Amount" placeholder={"amount (" + s.u + ")"} value={amount} onInput={(e) => setAmount(value(e))} />
-          {s.u === "g" && <select aria-label="Unit" value={unit} onChange={(e) => setUnit(value(e) as "g" | "oz")}><option value="g">g</option><option value="oz">oz</option></select>}
+        <div class="stepper servings-stepper">
+          <button type="button" aria-label="Fewer servings" onClick={() => bump(-0.5)}><Icon name="minus" size={16} /></button>
+          <label>
+            <input type="number" step="0.25" min="0" inputMode="decimal" aria-label="Servings" value={amount} onInput={(e) => setAmount(value(e))} />
+            <span>servings</span>
+          </label>
+          <button type="button" aria-label="More servings" onClick={() => bump(0.5)}><Icon name="plus" size={16} /></button>
         </div>
-        <p class="focus mono">{grams ? macroLine(macros) : "—"}</p>
-        <button class="btn full" type="submit">Add to log</button>
+        <p class="focus mono">{n ? macroLine(macros) : "Servings must be more than 0"}</p>
+        <button class="btn full" type="submit" disabled={!n}>Add to log</button>
       </form>
     </Sheet>
   );
@@ -119,25 +125,84 @@ export function AiFoodSheet({ day }: { day: string }) {
   );
 }
 
-export function SaveMealSheet({ day }: { day: string }) {
+/* Saves one meal slot's items (never the whole day) as a reusable meal. */
+export function SaveMealSheet({ day, slot }: { day: string; slot: MealSlot }) {
   const store = useStore();
-  const [name, setName] = useState("");
+  const label = MEALS.find(([v]) => v === slot)?.[1] || "Meal";
+  const [name, setName] = useState(label);
+  const [error, setError] = useState<string | null>(null);
+  const items = mealItems(store.db.food[day] || [], slot);
   return (
-    <Sheet title="Save as meal">
+    <Sheet title={"Save " + label + " as a meal"} sub={items.length + " item" + (items.length === 1 ? "" : "s") + ": " + items.map((x) => x.name).join(", ").slice(0, 80)}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        const n = name.trim().slice(0, 40);
-        if (!n) return;
-        store.db.meals.push({
-          ts: store.stamp(), name: n,
-          items: (store.db.food[day] || []).map(({ name, amt, cal, protein, carbs, fat, fiber }) => ({ name, amt, cal, protein, carbs, fat, fiber })),
-        });
-        store.save();
+        if (!items.length) return setError("Nothing in " + label + " to save.");
+        if (!name.trim()) return setError("Name the meal.");
+        const meal = saveMealFromSlot(store, day, slot, name);
+        if (!meal) return setError("Nothing in " + label + " to save.");
         closeSheet();
-        toast("Saved " + n);
+        toast("Saved " + meal.name);
       }}>
-        <input autoFocus aria-label="Meal name" placeholder="Name this meal (Breakfast, Post-workout)" maxLength={40} value={name} onInput={(e) => setName(value(e))} />
+        <input autoFocus aria-label="Meal name" placeholder="Name this meal (Breakfast, Post-workout)" maxLength={40} value={name} onInput={(e) => { setName(value(e)); setError(null); }} />
+        {error && <p class="form-error" role="alert">{error}</p>}
         <button class="btn full" type="submit">Save</button>
+      </form>
+    </Sheet>
+  );
+}
+
+/* Edits one logged food in place: name, meal, and either a servings multiplier or the macros directly. */
+export function FoodEditSheet({ day, item }: { day: string; item: Food }) {
+  const store = useStore();
+  const num = (v: number | undefined) => String(Math.round((v || 0) * 10) / 10);
+  const [f, setF] = useState<FoodEditInput>({
+    name: item.name, meal: mealOf(item), mode: "servings", servings: "1",
+    cal: num(item.cal), protein: num(item.protein), carbs: num(item.carbs), fat: num(item.fat), fiber: num(item.fiber),
+  });
+  const [error, setError] = useState<string | null>(null);
+  const set = (next: Partial<FoodEditInput>) => { setF({ ...f, ...next }); setError(null); };
+  const preview = applyFoodEdit(item, f);
+  const field = (key: "cal" | "protein" | "carbs" | "fat" | "fiber", label: string) => (
+    <label class="field">
+      <span class="eyebrow">{label}</span>
+      <input class="mono" type="number" step="any" min="0" inputMode="decimal" value={f[key]} onInput={(e) => set({ [key]: value(e) })} />
+    </label>
+  );
+  return (
+    <Sheet title="Edit food" sub={item.amt || undefined}>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        const r = applyFoodEdit(item, f);
+        if (!r.ok) return setError(r.error);
+        if (!editFood(store, day, item, r.food)) return setError("Couldn't find that item. It may have changed on another device.");
+        closeSheet();
+        toast("Updated " + r.food.name);
+      }}>
+        <label class="field">
+          <span class="eyebrow">Name</span>
+          <input value={f.name} maxLength={80} onInput={(e) => set({ name: value(e) })} />
+        </label>
+        <label class="field">
+          <span class="eyebrow">Meal</span>
+          <select value={f.meal} onChange={(e) => set({ meal: value(e) as MealSlot })}>
+            {MEALS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+          </select>
+        </label>
+        <Segmented label="Edit by" value={f.mode} options={[["servings", "Servings"], ["macros", "Macros"]]} onChange={(mode) => set({ mode })} />
+        {f.mode === "servings" ? (
+          <label class="field">
+            <span class="eyebrow">Servings of this entry</span>
+            <input class="mono" type="number" step="0.25" min="0" inputMode="decimal" value={f.servings} onInput={(e) => set({ servings: value(e) })} />
+          </label>
+        ) : (
+          <>
+            <div class="row gap">{field("cal", "Calories")}{field("protein", "Protein g")}</div>
+            <div class="row gap">{field("carbs", "Carbs g")}{field("fat", "Fat g")}{field("fiber", "Fiber g")}</div>
+          </>
+        )}
+        <p class="focus mono">{preview.ok ? macroLine(toMacros(preview.food)) : "—"}</p>
+        {error && <p class="form-error" role="alert">{error}</p>}
+        <button class="btn full" type="submit">Save changes</button>
       </form>
     </Sheet>
   );

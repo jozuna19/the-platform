@@ -53,7 +53,7 @@ function stamp(db){ return Math.max(Date.now(),((db.meta&&db.meta.updated)||0)+1
 /* every day kind any build has written (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS) */
 var KINDS={push:1,pull:1,legs:1,arms:1,full:1,soccer:1,rest:1};
 
-var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races"];
+var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races","stack"];
 var LIST_FIELDS=["weights","waist","lifts","runs","meals","chat","memory","recipes"];
 /* chat is a rolling window: every device keeps the same newest messages, so the cloud copy stays small */
 var CHAT_MAX=100;
@@ -86,6 +86,44 @@ var RECORD={
   memory:function(x){ return str(x)?x:null; },
   waist:function(x){ return x===null||x===undefined?null:x; }
 };
+
+/* Daily Stack: stack[day] = {creatine, creatineTs, electrolytes, electrolytesTs, ts}.
+ * Each habit carries the time it was last tapped, so the newer tap wins per habit, an uncheck included. */
+var HABITS=["creatine","electrolytes"];
+function cleanStackDay(e){
+  HABITS.forEach(function(h){
+    if(h in e&&typeof e[h]!=="boolean") delete e[h];
+    var t=h+"Ts";
+    if(t in e&&num(e[t])===null) delete e[t]; else if(t in e) e[t]=num(e[t]);
+  });
+  if("ts" in e&&num(e.ts)===null) delete e.ts; else if("ts" in e) e.ts=num(e.ts);
+  return e;
+}
+/* a habit's own tap time; never the day's ts, which another habit's tap may have moved */
+function habitAt(e,h){ return num(e[h+"Ts"])||0; }
+function sameHabit(a,b,h){ return isObj(a)&&isObj(b)&&a[h]===b[h]&&habitAt(a,h)===habitAt(b,h); }
+function mergeStackDay(base,mine,theirs,path,ctx){
+  var out=mergeObject(base,mine,theirs,path,ctx); // keeps any field a newer build adds
+  HABITS.forEach(function(h){
+    var t=h+"Ts", inMine=typeof mine[h]==="boolean", inTheirs=typeof theirs[h]==="boolean";
+    if(!inMine&&!inTheirs) return;
+    var pick;
+    if(!inTheirs) pick=mine;
+    else if(!inMine) pick=theirs;
+    else{
+      var am=habitAt(mine,h), at=habitAt(theirs,h);
+      if(sameHabit(mine,theirs,h)) pick=mine;
+      else if(sameHabit(mine,base,h)) pick=theirs; // only theirs changed since the last sync
+      else if(sameHabit(theirs,base,h)) pick=mine;
+      else pick=am>at?mine:at>am?theirs:mine[h]===theirs[h]?mine:ctx.preferMine?mine:theirs;
+    }
+    out[h]=pick[h];
+    if(pick[t]!==undefined) out[t]=pick[t]; else delete out[t];
+  });
+  var ts=Math.max(num(mine.ts)||0,num(theirs.ts)||0);
+  if(ts) out.ts=ts;
+  return out;
+}
 function cleanList(list,fix){ return list.map(function(x){ return fix(x); }).filter(function(x){ return x!==null; }); }
 function cleanMap(o,ok){ Object.keys(o).forEach(function(k){ if(!ok(o[k])) delete o[k]; }); }
 function orNull(x){ return x===null||isObj(x); }
@@ -110,6 +148,8 @@ function normalize(d){
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
   ["feel","coachToday","runPlan","races"].forEach(function(k){ cleanMap(d[k],orNull); });
+  cleanMap(d.stack,isObj);
+  Object.keys(d.stack).forEach(function(day){ cleanStackDay(d.stack[day]); });
   if(!isObj(d.meta)) d.meta={};
   d.meta.updated=num(d.meta.updated)||0;
   if(!isObj(d.meta.deleted)) d.meta.deleted={};
@@ -156,6 +196,7 @@ function merge(base,mine,theirs,path,ctx){
   if(theirs===undefined) return mine;
   var key=listKey(path);
   if(key&&(Array.isArray(mine)||Array.isArray(theirs))) return mergeList(base,mine,theirs,path,key,ctx);
+  if(isObj(mine)&&isObj(theirs)&&/^stack\.[^.]+$/.test(path)) return mergeStackDay(isObj(base)?base:undefined,mine,theirs,path,ctx);
   if(isObj(mine)&&isObj(theirs)&&!ATOMIC.test(path)) return mergeObject(base,mine,theirs,path,ctx);
   if(same(mine,theirs)) return mine;
   if(base===undefined){ if(isBlank(mine)!==isBlank(theirs)) return isBlank(mine)?theirs:mine; }
@@ -287,7 +328,10 @@ function isBackup(x){
   try{ return hasRecords(normalize(clone(x))); }catch(e){ return false; }
 }
 
-var api={CHAT_MAX:CHAT_MAX,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
+/* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
+function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
+
+var api={CHAT_MAX:CHAT_MAX,keyOf:keyOf,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

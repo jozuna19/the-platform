@@ -1,12 +1,12 @@
 import { useRef, useState } from "preact/hooks";
 import { goTab, openSheet, showFlash, startRest, toast, today, useStore, viewing } from "../data/app";
-import { niceDate } from "../domain/dates";
+import { mondayOf, niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
 import {
   bestWeight, DAY_KINDS, deleteLift, DOUBLE_TAP_MS, editSet, KIND_ORDER, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
-  addExercise, undoSet,
+  addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
 import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -57,6 +57,7 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
   const best = bestWeight(db, ex.name);
   const unit = scheme.timed ? "sec" : "reps";
   const load = (w: number) => (w ? w + " lb" : "BW");
+  const cue = progressionCue(db, ex, day);
 
   const log = () => {
     const now = Date.now();
@@ -87,6 +88,10 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
           toast(ex.name + " removed");
         }}><Icon name="x" size={15} /></button>
       </header>
+
+      {cue && (cue.kind === "none"
+        ? <p class="cue muted small" data-kind="none">{cue.text}</p>
+        : <p class="cue" data-kind={cue.kind}><b>{cue.text}</b>{cue.detail && <small class="mono">{cue.detail}</small>}</p>)}
 
       <ol class="sets">
         {Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
@@ -143,6 +148,31 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
     if (logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now).ignored) return;
     if (day === today.get()) startRest();
   }
+}
+
+/* Weekly working sets for John's priority muscles (Mon–Sun of the viewed day) against their ranges. */
+export function PriorityVolume({ day }: { day: string }) {
+  const store = useStore();
+  const rows = priorityVolume(store.db, day);
+  return (
+    <Card title={"Priority volume · week of " + niceDate(mondayOf(day), { month: "short", day: "numeric" })} class="priority">
+      <ul class="pvol">
+        {rows.map((r) => {
+          const met = r.sets >= r.lo, over = r.sets > r.hi;
+          return (
+            <li key={r.key} data-met={met || undefined}>
+              <div class="row between">
+                <span class="pvol-name">{r.name}</span>
+                <span class="mono small"><b>{fmtSets(r.sets)}</b><span class="muted"> / {r.lo}–{r.hi} sets</span>{over && <span class="pvol-over"> · above range</span>}</span>
+              </div>
+              <Bar p={r.progress} tone={met ? "emerald" : "cyan"} />
+            </li>
+          );
+        })}
+      </ul>
+      <p class="muted small">Sets / weekly target. A direct set counts 1, a set where the muscle assists counts 0.5.</p>
+    </Card>
+  );
 }
 
 function Suggestions({ day }: { day: string }) {
@@ -284,6 +314,7 @@ export function Train() {
             )}
           </>
         )}
+        <PriorityVolume day={day} />
         <History day={day} />
       </div>
     </div>

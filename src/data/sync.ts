@@ -11,6 +11,8 @@ export interface SyncApi {
   same(a: unknown, b: unknown): boolean;
   reconcile(base: Doc | null, local: Doc, remote: unknown, boot: Doc | null): { doc: Doc; push: boolean };
   importBackup(current: Doc, file: unknown): Doc;
+  /* the merge key of a record in the list at `path` (null for a path that isn't merged record by record) */
+  keyOf(path: string, record: unknown): string | null;
 }
 
 export const Sync = (globalThis as unknown as { PlatformSync: SyncApi }).PlatformSync;
