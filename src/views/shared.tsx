@@ -1,11 +1,12 @@
 import { useState } from "preact/hooks";
 import { coachCardState, refreshCoachCard, toast, today, useStore } from "../data/app";
 import { FEEL_TAGS, feelFor, logWeight, MOODS, setFeel } from "../domain/coach";
-import { GOAL_RANGE, GOAL_WEIGHT, RUNGS, START_WEIGHT, weighIns } from "../domain/body";
-import { niceDate } from "../domain/dates";
+import { GOAL_HI, GOAL_RANGE, rollingAvg, RUNGS, START_WEIGHT, weighIns } from "../domain/body";
+import { addDays, niceDate } from "../domain/dates";
 import { HARD, planFor, readiness, swapToEasy, undoSwap } from "../domain/run";
 import { useAtom } from "../ui/atom";
 import { Bar, Card, Skeleton } from "../ui/kit";
+import { WeightChart } from "../ui/WeightChart";
 
 export function CoachCardView() {
   const store = useStore();
@@ -82,38 +83,21 @@ export function FeelCheckin({ day }: { day?: string }) {
   );
 }
 
-function WeightChart({ points }: { points: number[] }) {
-  if (points.length < 2) return null;
-  const W = 320, H = 96, padX = 6, padY = 10;
-  const trend = points.map((_, i) => { const seg = points.slice(Math.max(0, i - 6), i + 1); return seg.reduce((a, x) => a + x, 0) / seg.length; });
-  const values = [...points, ...trend];
-  const showGoal = Math.min(...values) <= GOAL_WEIGHT + 8;
-  if (showGoal) values.push(GOAL_WEIGHT);
-  let lo = Math.min(...values), hi = Math.max(...values);
-  if (hi - lo < 2) { hi += 1; lo -= 1; }
-  const x = (i: number) => padX + (W - 2 * padX) * (i / (points.length - 1));
-  const y = (v: number) => padY + (H - 2 * padY) * (1 - (v - lo) / (hi - lo));
-  return (
-    <svg class="chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ height: "96px" }} aria-label="Weight trend">
-      {showGoal && <line x1={padX} x2={W - padX} y1={y(GOAL_WEIGHT)} y2={y(GOAL_WEIGHT)} class="goal" />}
-      {points.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r="2" class="dot" />)}
-      <path d={trend.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join(" ")} class="trend" />
-    </svg>
-  );
-}
-
 export function WeightCard({ day }: { day: string }) {
   const store = useStore();
   const [draft, setDraft] = useState("");
   const w = weighIns(store.db, store.health);
   const current = w.length ? w[w.length - 1].v : null;
-  const last7 = w.slice(-7), avg = last7.length ? last7.reduce((a, x) => a + x.v, 0) / last7.length : null;
+  const trend = w.length ? rollingAvg(w) : [];
+  /* the 7-calendar-day average ending at the latest weigh-in */
+  const avg = trend.length ? trend[trend.length - 1] : null;
+  const inWeek = w.length ? w.filter((x) => x.d > addDays(w[w.length - 1].d, -7)).length : 0;
   const ref = avg ?? current;
   return (
     <Card title="Bodyweight" class="weight" right={current !== null && <span class="mono muted">{current - START_WEIGHT > 0 ? "+" : ""}{(current - START_WEIGHT).toFixed(1)} lb</span>}>
       <p class="bignum mono">{current !== null ? current.toFixed(1) : "—"}<small> lb</small></p>
-      <p class="muted small">{avg !== null ? "7-day avg " + avg.toFixed(1) + " lb" + (w.length >= 7 ? "" : " (" + w.length + "/7 logged)") : "Log daily. The trend is the number that matters."}{avg !== null ? " · goal " + GOAL_RANGE : " Goal " + GOAL_RANGE + " lb."}</p>
-      <WeightChart points={w.slice(-30).map((x) => x.v)} />
+      <p class="muted small">{avg !== null ? "7-day avg " + avg.toFixed(1) + " lb" + (inWeek >= 7 ? "" : " (" + inWeek + "/7 days logged)") : "Log daily. The trend is the number that matters."}{avg !== null ? " · goal " + GOAL_RANGE : " Goal " + GOAL_RANGE + " lb."}</p>
+      <WeightChart points={w} toGo={ref !== null ? ref - GOAL_HI : null} />
       <div class="ladder">
         {RUNGS.map((r) => <div key={r} data-hit={ref !== null && ref <= r ? true : undefined}><i /><span class="mono">{r}</span></div>)}
       </div>

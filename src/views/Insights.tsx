@@ -1,11 +1,13 @@
 /* Rocky's read on the numbers, plus efficiency, hill-adjusted pace and race-based predictions. */
 import { useEffect } from "preact/hooks";
 import { store, today, useStore } from "../data/app";
+import { GOAL_HI, GOAL_RANGE, rollingAvg, weighIns } from "../domain/body";
 import { niceDate } from "../domain/dates";
 import { fmtPace, hms, isRunAct, predictSec, readiness, shoeMiles, shoesOf, upcomingRaces, vdotFrom } from "../domain/run";
 import type { Activity } from "../data/types";
 import { atom, useAtom } from "../ui/atom";
 import { Card, Skeleton } from "../ui/kit";
+import { WeightChart } from "../ui/WeightChart";
 
 interface Read { day: string; headline: string; cards?: { title: string; stat: string; meaning: string }[]; focus?: string }
 const read = atom<Read | null>(null);
@@ -96,6 +98,19 @@ export function Insights() {
           <p class="small muted">For the Atlanta Marathon on March 7. Predictions assume you build the long-run miles.</p>
         </div>
       )}
+    </Card>
+  );
+}
+
+/* The cut, in numbers: the date-scaled weight trend toward the goal band. Shown with or without Strava. */
+export function BodyInsights() {
+  const s = useStore();
+  const w = weighIns(s.db, s.health);
+  const trend = w.length ? rollingAvg(w) : [];
+  const avg = trend.length ? trend[trend.length - 1] : null;
+  return (
+    <Card title="Cut tracking · weight trend">
+      {w.length >= 2 ? <WeightChart points={w} toGo={avg !== null ? avg - GOAL_HI : null} /> : <p class="empty">Log a few weigh-ins to see the trend toward {GOAL_RANGE} lb.</p>}
     </Card>
   );
 }

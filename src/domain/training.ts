@@ -1,7 +1,7 @@
 import type { DayKind, DayLog, Doc, Exercise, Lift, RunType } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
-import { dowOf } from "./dates";
+import { dowOf, weekOf } from "./dates";
 
 export interface KindInfo { name: string; short: string; tag: string; focus: string; type?: string; cardio?: boolean; rest?: boolean; note?: string }
 
@@ -394,4 +394,96 @@ export function setsSummary(db: Doc, k: string) {
   const total = s.exercises.reduce((a, x) => a + (x.target || 0), 0);
   const done = s.exercises.reduce((a, x) => a + Math.min(x.done || 0, x.target || 0), 0);
   return { done: s.finished ? total : done, total };
+}
+
+/* ---------- priority-muscle weekly volume ---------- */
+/* John's priority muscles and weekly working-set ranges. Separate from MUSCLES in muscles.ts (whose order
+ * the 3D mesh depends on): delts are split into lateral and rear here, and chest means the upper chest. */
+export type PriorityMuscle = "upperChest" | "lateralDelts" | "rearDelts" | "lats" | "biceps";
+export const PRIORITY: { key: PriorityMuscle; name: string; lo: number; hi: number }[] = [
+  { key: "upperChest", name: "Upper Chest", lo: 10, hi: 14 },
+  { key: "lateralDelts", name: "Lateral Delts", lo: 12, hi: 16 },
+  { key: "rearDelts", name: "Rear Delts", lo: 10, hi: 14 },
+  { key: "lats", name: "Lats", lo: 12, hi: 16 },
+  { key: "biceps", name: "Biceps", lo: 10, hi: 14 },
+];
+export type Credit = Partial<Record<PriorityMuscle, number>>;
+/* First match wins, so specific patterns come first: "Incline DB Curl" is a curl (not incline chest work),
+ * "Chest-Supported Row" is a row (not chest), "Leg Curl" is hamstrings, and a rear delt move is never
+ * also a lateral raise. Primary = 1 set, a sensible secondary = 0.5. */
+const PRIORITY_RULES: [RegExp, Credit][] = [
+  [/leg curl|ham(string)? curl|nordic|calf|leg extension/, {}],
+  [/curl/, { biceps: 1 }],
+  [/rear delt|reverse fly|reverse pec|face pull/, { rearDelts: 1 }],
+  [/lateral raise|lateral|side raise|lat raise|y.?raise/, { lateralDelts: 1 }],
+  [/upright row/, { lateralDelts: 0.5 }],
+  [/shrug/, {}],
+  [/pullover/, { lats: 1 }],
+  [/row/, { lats: 1, rearDelts: 0.5, biceps: 0.5 }],
+  [/pulldown|pull.?down|pull.?up|chin|\blat\b/, { lats: 1, biceps: 0.5 }],
+  [/incline/, { upperChest: 1 }],
+  [/bench|chest press|push.?up|fly|pec deck|crossover/, { upperChest: 0.5 }],
+  [/overhead press|arnold|shoulder press|military|ohp/, { lateralDelts: 0.5 }],
+];
+export function priorityCredit(lift: string): Credit {
+  const n = lift.toLowerCase();
+  return PRIORITY_RULES.find(([re]) => re.test(n))?.[1] ?? {};
+}
+export interface PriorityRow { key: PriorityMuscle; name: string; sets: number; lo: number; hi: number; progress: number }
+/* Working sets this Mon–Sun week (the week holding `k`), from db.lifts. Each logged set is counted once,
+ * and gives each priority muscle at most one credit. Progress is against the low end of the range. */
+export function priorityVolume(db: Doc, k: string): PriorityRow[] {
+  const days = new Set(weekOf(k));
+  const sums: Record<PriorityMuscle, number> = { upperChest: 0, lateralDelts: 0, rearDelts: 0, lats: 0, biceps: 0 };
+  for (const x of db.lifts) {
+    if (!days.has(x.d) || !(x.reps > 0)) continue;
+    const credit = priorityCredit(x.lift);
+    for (const m of Object.keys(credit) as PriorityMuscle[]) sums[m] += credit[m] || 0;
+  }
+  return PRIORITY.map((p) => ({ ...p, sets: sums[p.key], progress: Math.min(1, sums[p.key] / p.lo) }));
+}
+export const fmtSets = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+/* ---------- double progression ---------- */
+export type CueKind = "progress" | "build" | "hold" | "none";
+export interface Cue { kind: CueKind; text: string; detail?: string; inc?: number }
+const SCHEME_RE = /(\d+)\s*[×x]\s*(\d+)(?:\s*[–-]\s*(\d+))?\s*(s\b)?/i;
+/* dumbbell and isolation lifts move up 2.5 lb at a time; barbell and compound lifts 5 lb */
+export function progressionStep(name: string): number {
+  const n = name.toLowerCase();
+  if (/\bdb\b|dumbbell/.test(n)) return 2.5;
+  if (/curl|raise|fly|extension|ext\b|pushdown|kickback|face pull|calf|shrug|crossover|pec deck|skull/.test(n)) return 2.5;
+  return 5;
+}
+const load = (w: number) => (w ? w + " lb" : "BW");
+/* "185 lb × 8, 8, 7", or "185×8 · 175×7" when the weight changed between sets */
+export function fmtSession(sets: Lift[]): string {
+  if (!sets.length) return "";
+  const same = sets.every((x) => x.wt === sets[0].wt);
+  return same ? load(sets[0].wt) + " × " + sets.map((x) => x.reps).join(", ") : sets.map((x) => (x.wt ? x.wt : "BW") + "×" + x.reps).join(" · ");
+}
+/* The progression call for an exercise on day k: the viewed day's own sets if any are logged, else the
+ * most recent earlier session. Uses the scheme's rep range; a single number is both bottom and top.
+ * Timed work gets no cue; with no history the cue only says to log a session. */
+export function progressionCue(db: Doc, ex: { name: string; scheme?: string }, k: string): Cue | null {
+  const m = (ex.scheme || "").match(SCHEME_RE);
+  if (!m || m[4]) return null; // no rep scheme, or a timed one (planks, seconds)
+  const lo = +m[2], hi = m[3] ? Math.max(+m[3], lo) : lo;
+  const today = setsOn(db, ex.name, k).filter((x) => x.reps > 0);
+  const judged = today.length ? { sets: today, label: "Today" } : (() => {
+    const last = lastSets(db, ex.name, k);
+    const sets = last ? last.sets.filter((x) => x.reps > 0) : [];
+    return sets.length ? { sets, label: "Last" } : null;
+  })();
+  if (!judged) return { kind: "none", text: "Log a session to get a progression cue" };
+  const { sets, label } = judged;
+  const detail = label + ": " + fmtSession(sets);
+  if (sets.some((x) => x.reps < lo)) return { kind: "hold", text: "Hold weight — lock in target reps", detail };
+  const sameWeight = sets.every((x) => x.wt === sets[0].wt);
+  if (sets.every((x) => x.reps >= hi) && sameWeight) {
+    if (!sets[0].wt) return { kind: "progress", text: "Ready to progress: add reps", detail };
+    const inc = progressionStep(ex.name);
+    return { kind: "progress", text: "Ready to progress: +" + inc + " lb", detail, inc };
+  }
+  return { kind: "build", text: "Build reps toward top of range", detail };
 }

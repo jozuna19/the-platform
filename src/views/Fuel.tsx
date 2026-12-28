@@ -1,6 +1,10 @@
+import { useState } from "preact/hooks";
 import { openSheet, toast, today, useStore, viewing } from "../data/app";
-import { addDays, niceDate } from "../domain/dates";
-import { addFoods, burnedOn, dayType, foodOn, foodStreak, MEALS, mealOf, moveFood, recentFoods, STAPLES, targetsFor, totals } from "../domain/food";
+import { niceDate } from "../domain/dates";
+import {
+  addFoods, burnedOn, copyMealFromYesterday, dayType, foodOn, foodStreak, MEALS, mealItems, moveFood, proteinGap, recentFoods, STAPLES, stapleFood,
+  targetsFor, totals,
+} from "../domain/food";
 import { planFor } from "../domain/run";
 import type { Food, MealSlot } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -47,28 +51,69 @@ function Macros({ day }: { day: string }) {
   );
 }
 
+/* Close the protein gap: grams left to John's floor and two or three one-tap staples that fit the calories left. */
+function ProteinGap({ day }: { day: string }) {
+  const store = useStore();
+  const { left: calLeft } = dayBudget(store, day);
+  const gap = proteinGap(store.db, day, calLeft);
+  if (!gap) return null;
+  return (
+    <Card title="Close the protein gap" class="gap-card" accent="cyan">
+      <p class="gap-left"><b class="mono">{gap.left} g</b> protein left <span class="muted small">· floor {gap.floor} g{calLeft <= 0 ? " · calories are already spent" : " · " + calLeft + " kcal left"}</span></p>
+      <div class="gap-picks">
+        {gap.picks.map((x) => (
+          <button key={x.staple.n} class="gap-pick" data-fits={x.fits || undefined} onClick={() => {
+            addFoods(store, day, [stapleFood(x.staple)], "gap");
+            toast("Logged " + x.staple.n + " · +" + x.protein + "g protein");
+          }}>
+            <b>{x.staple.n}</b>
+            <small class="mono">+{x.protein}g P · {x.cal} kcal{x.fits ? "" : " · " + x.over + " over"}</small>
+          </button>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 function FoodLog({ day }: { day: string }) {
   const store = useStore();
   const list = foodOn(store.db, day);
+  /* inline, per-slot messages (a toast disappears; this stays until the next action) */
+  const [notes, setNotes] = useState<{ day: string; by: Partial<Record<MealSlot, string>> }>({ day, by: {} });
+  const noteFor = (slot: MealSlot) => (notes.day === day ? notes.by[slot] : undefined);
+  const say = (slot: MealSlot, text: string | undefined) => setNotes((n) => ({ day, by: { ...(n.day === day ? n.by : {}), [slot]: text } }));
   const move = (item: Food, meal: MealSlot) => { if (!moveFood(store, day, item, meal)) toast("Couldn't find that item. It may have changed on another device."); };
-  const copyYesterday = () => {
-    const src = foodOn(store.db, addDays(day, -1));
-    if (!src.length) return toast("Nothing logged the day before");
-    addFoods(store, day, src.map((x) => ({ ...x, meal: undefined })), "copy");
-    toast("Copied " + src.length + " items from yesterday");
+  const copy = (slot: MealSlot, name: string) => {
+    const n = copyMealFromYesterday(store, day, slot);
+    say(slot, n ? undefined : "Nothing logged in " + name + " yesterday.");
+    if (n) toast("Copied " + n + " item" + (n === 1 ? "" : "s") + " into " + name);
+  };
+  const saveMeal = (slot: MealSlot, name: string) => {
+    if (!mealItems(list, slot).length) return say(slot, "Nothing in " + name + " to save yet.");
+    say(slot, undefined);
+    openSheet("savemeal", { day, slot });
   };
   return (
     <Card title="Food log" right={<button class="link" onClick={() => openSheet("digest")}>weekly recap</button>}>
       {MEALS.map(([slot, name]) => {
-        const items = list.filter((x) => mealOf(x) === slot);
-        if (!items.length) return null;
-        const sum = totals(items);
+        const items = mealItems(list, slot);
+        const sum = totals(items), note = noteFor(slot);
         return (
-          <div key={slot} class="meal">
-            <p class="row between"><span class="eyebrow">{name}</span><span class="mono small muted">{Math.round(sum.cal)} kcal · {Math.round(sum.p)}g P</span></p>
+          <div key={slot} class="meal" data-empty={!items.length || undefined}>
+            <div class="meal-head">
+              <span class="eyebrow">{name}</span>
+              {items.length > 0 && <span class="mono small muted">{Math.round(sum.cal)} kcal · {Math.round(sum.p)}g P</span>}
+              <span class="meal-actions">
+                <button class="link" onClick={() => copy(slot, name)} aria-label={"Copy yesterday's " + name}>copy yesterday</button>
+                <button class="link" onClick={() => saveMeal(slot, name)} aria-label={"Save " + name + " as a meal"}>save</button>
+              </span>
+            </div>
+            {note && <p class="meal-note" role="status">{note}</p>}
             {items.map((x, i) => (
               <div class="foodrow" key={(x.ts || 0) + x.name + i}>
-                <span class="grow"><b>{x.name}</b><small class="mono">{x.amt ? x.amt + " · " : ""}{Math.round(x.carbs || 0)}C {Math.round(x.fat || 0)}F</small></span>
+                <button class="grow food-open" aria-label={"Edit " + x.name} onClick={() => openSheet("foodedit", { day, item: x })}>
+                  <b>{x.name}</b><small class="mono">{x.amt ? x.amt + " · " : ""}{Math.round(x.carbs || 0)}C {Math.round(x.fat || 0)}F</small>
+                </button>
                 <span class="mono end">{Math.round(x.cal)}<small>{Math.round(x.protein)}p</small></span>
                 <select aria-label={"Meal for " + x.name} value={slot} onChange={(e) => move(x, (e.target as HTMLSelectElement).value as MealSlot)}>
                   {MEALS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
@@ -80,10 +125,6 @@ function FoodLog({ day }: { day: string }) {
         );
       })}
       {!list.length && <p class="empty">Nothing logged. Tap a staple, or talk it in.</p>}
-      <div class="row gap wrap">
-        <button class="btn ghost" onClick={copyYesterday}>Copy yesterday</button>
-        <button class="btn ghost" onClick={() => (list.length ? openSheet("savemeal", { day }) : toast("Log some food first"))}>Save as meal</button>
-      </div>
     </Card>
   );
 }
@@ -100,7 +141,11 @@ function QuickFoods({ day }: { day: string }) {
           <button class="btn ghost" onClick={() => openSheet("quickadd", { day })}>Quick add</button>
         </div>
         <p class="eyebrow">Staples</p>
-        <div class="tiles">{STAPLES.map((s) => <button key={s.n} class="tile" onClick={() => openSheet("amount", { staple: s, day })}><b>{s.n}</b><small>{s.note}</small></button>)}</div>
+        <div class="tiles">{STAPLES.map((s) => (
+          <button key={s.n} class="tile" onClick={() => openSheet("amount", { staple: s, day })}>
+            <b>{s.n}</b><small class="tile-serving" title={s.serving}>{s.serving}</small><small class="mono">{s.per.cal} kcal · {s.per.p}g P</small>
+          </button>
+        ))}</div>
         {recent.length > 0 && (
           <>
             <p class="eyebrow">Recent</p>
@@ -145,6 +190,7 @@ export function Fuel() {
       <div class="col">
         <WeekStrip />
         <Macros day={day} />
+        <ProteinGap day={day} />
         {streak >= 2 && <p class="muted small center"><span class="mono">{streak}</span>-day logging streak</p>}
       </div>
       <div class="col">

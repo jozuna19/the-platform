@@ -5,6 +5,7 @@ import { dayMuscles, recovering, runMuscles } from "../domain/muscles";
 import { pillars, type Pillar } from "../domain/pillars";
 import { fmtPace, goalRace, MARATHON_DAY, paceFor, planDone, planFor, planLabel, curZones, RUN_TYPE, runsOn, splitRun } from "../domain/run";
 import { chosenKind, DAY_KINDS, isDayDone, plannedKind, sessionFor, setsSummary } from "../domain/training";
+import { HABITS, stackStatus, toggleHabit } from "../domain/stack";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
@@ -84,6 +85,51 @@ function Sessions({ day }: { day: string }) {
   );
 }
 
+/* 4 segments around a ring, one per habit; filled when done */
+function StackRing({ done }: { done: boolean[] }) {
+  const r = 22, c = 2 * Math.PI * r, seg = c / 4, gap = 5;
+  const n = done.filter(Boolean).length;
+  return (
+    <div class="stack-ring" role="img" aria-label={n + " of 4 done"}>
+      <svg viewBox="0 0 56 56" aria-hidden="true">
+        {done.map((on, i) => (
+          <circle key={i} cx="28" cy="28" r={r} class={on ? "seg on" : "seg"} stroke-dasharray={`${seg - gap} ${c - seg + gap}`} stroke-dashoffset={-(i * seg) + c / 4} />
+        ))}
+      </svg>
+      <b class="mono">{n}/4</b>
+    </div>
+  );
+}
+
+export function DailyStack({ day }: { day: string }) {
+  const store = useStore();
+  const s = stackStatus(store.db, store.health, day);
+  const steps = s.steps.value;
+  return (
+    <Card title="Daily stack" class="stack">
+      <div class="stack-body">
+        <StackRing done={[s.creatine, s.electrolytes, s.protein.done, s.steps.done]} />
+        <div class="stack-items">
+          {HABITS.map((h) => (
+            <button key={h.key} class="habit" aria-pressed={s[h.key]} onClick={() => toggleHabit(store, day, h.key)}>
+              <span class="habit-box" aria-hidden="true">{s[h.key] && <Icon name="check" size={14} stroke={3} />}</span>
+              <span><b>{h.name}</b><small>{h.sub}</small></span>
+            </button>
+          ))}
+          <div class="habit auto" data-done={s.protein.done || undefined}>
+            <span class="habit-box" aria-hidden="true">{s.protein.done && <Icon name="check" size={14} stroke={3} />}</span>
+            <span><b>Protein</b><small class="mono">{Math.round(s.protein.value)} / {s.protein.floor} g</small></span>
+          </div>
+          <div class="habit auto" data-done={s.steps.done || undefined}>
+            <span class="habit-box" aria-hidden="true">{s.steps.done && <Icon name="check" size={14} stroke={3} />}</span>
+            <span><b>Steps</b><small class="mono">{steps === null ? "no step data yet" : Math.round(steps).toLocaleString("en-US") + " / 8k–12k"}</small></span>
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function HealthCard({ day }: { day: string }) {
   const store = useStore();
   const hd = store.health[day] || {}, m = hd.metrics || {}, burned = Math.round(hd.kcalToday || 0);
@@ -123,6 +169,7 @@ export function Today() {
         <Card class="hud-card" brackets title="Orbital telemetry" right={<span class="muted small">{day === now ? "live" : niceDate(day)}</span>}>
           <OrbitHud pillars={list} onPick={pick} />
         </Card>
+        <DailyStack day={day} />
         {!store.connected() && (
           <Card title="Cloud sync is off">
             <p class="muted small">Connect to sync across devices and turn on the coach, Strava and Apple Health.</p>

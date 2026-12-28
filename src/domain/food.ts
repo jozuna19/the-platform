@@ -1,4 +1,4 @@
-import type { Doc, Food, Health, Macros, MealSlot, PlannedRun, Targets } from "../data/types";
+import type { Doc, Food, Health, Macros, MealSlot, PlannedRun, SavedMeal, Targets } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
 import { addDays, dowOf } from "./dates";
@@ -11,24 +11,36 @@ export const DEFAULT_TARGETS: { train: Targets; rest: Targets } = {
 export const STEP_GOAL = 10000;
 export const MEALS: [MealSlot, string][] = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"], ["snack", "Snacks"]];
 
-export interface Staple { n: string; note: string; u: "g" | "scoop" | "egg" | "tbsp"; g?: number; per: { cal: number; p: number; c: number; f: number; fib: number } }
-/* per 100 g */
+/* John's everyday staples. `per` is one serving as written in `serving`; one tap logs exactly that. */
+export interface Staple { n: string; serving: string; per: { cal: number; p: number; c: number; f: number; fib: number } }
 export const STAPLES: Staple[] = [
-  { n: "Chicken breast", note: "raw", u: "g", per: { cal: 120, p: 22.5, c: 0, f: 2.6, fib: 0 } },
-  { n: "93/7 beef", note: "raw", u: "g", per: { cal: 152, p: 18.6, c: 0, f: 8.2, fib: 0 } },
-  { n: "White rice", note: "cooked", u: "g", per: { cal: 130, p: 2.7, c: 28, f: 0.3, fib: 0.4 } },
-  { n: "Potato", note: "raw", u: "g", per: { cal: 77, p: 2, c: 17, f: 0.1, fib: 2.2 } },
-  { n: "Corn", note: "cooked", u: "g", per: { cal: 96, p: 3.4, c: 21, f: 1.5, fib: 2.4 } },
-  { n: "Black beans", note: "cooked", u: "g", per: { cal: 132, p: 8.9, c: 24, f: 0.5, fib: 8.7 } },
-  { n: "Greek yogurt", note: "nonfat", u: "g", per: { cal: 59, p: 10.3, c: 3.6, f: 0.4, fib: 0 } },
-  { n: "Whey isolate", note: "1 scoop=30g", u: "scoop", g: 30, per: { cal: 370, p: 83, c: 8, f: 3, fib: 0 } },
-  { n: "Egg", note: "1 large=50g", u: "egg", g: 50, per: { cal: 143, p: 12.6, c: 0.7, f: 9.5, fib: 0 } },
-  { n: "Avocado oil", note: "1 tbsp=14g", u: "tbsp", g: 14, per: { cal: 884, p: 0, c: 0, f: 100, fib: 0 } },
+  { n: "Grilled Chicken Breast", serving: "6 oz cooked", per: { cal: 280, p: 52, c: 0, f: 6, fib: 0 } },
+  { n: "Grilled Chicken Thighs", serving: "6 oz cooked", per: { cal: 330, p: 42, c: 0, f: 17, fib: 0 } },
+  { n: "93/7 Lean Ground Beef", serving: "6 oz cooked", per: { cal: 280, p: 44, c: 0, f: 11, fib: 0 } },
+  { n: "White Rice", serving: "1 cup cooked", per: { cal: 205, p: 4, c: 45, f: 0, fib: 1 } },
+  { n: "Black / Pinto Beans", serving: "1/2 cup", per: { cal: 115, p: 8, c: 20, f: 0, fib: 7 } },
+  { n: "Marketside Bagged Caesar Salad Kit", serving: "1/2 bag", per: { cal: 260, p: 6, c: 14, f: 20, fib: 2 } },
+  { n: "Mission Carb Balance Tortilla", serving: "1 tortilla", per: { cal: 70, p: 5, c: 19, f: 3, fib: 15 } },
+  { n: "Quaker Rice Cakes + Honey", serving: "2 cakes + 1 tbsp honey", per: { cal: 130, p: 2, c: 31, f: 0, fib: 0 } },
+  { n: "Banana", serving: "1 medium", per: { cal: 105, p: 1, c: 27, f: 0, fib: 3 } },
+  { n: "Whey Protein Shake", serving: "1 scoop", per: { cal: 120, p: 24, c: 3, f: 1, fib: 0 } },
+  { n: "Regular Pasta", serving: "2 oz dry / 1 cup cooked", per: { cal: 200, p: 7, c: 42, f: 1, fib: 2 } },
+  { n: "Low-Carb Chicken Quesadilla", serving: "6 oz chicken + 2 Mission Carb Balance tortillas + 1 oz cheese", per: { cal: 530, p: 69, c: 39, f: 19, fib: 30 } },
 ];
-export const scaleMacros = (per: Staple["per"], grams: number): Macros => {
-  const f = grams / 100;
-  return { cal: per.cal * f, protein: per.p * f, carbs: per.c * f, fat: per.f * f, fiber: per.fib * f };
+/* `servings` of a staple: macros stay proportional to the serving */
+export const scaleMacros = (per: Staple["per"], servings: number): Macros =>
+  ({ cal: per.cal * servings, protein: per.p * servings, carbs: per.c * servings, fat: per.f * servings, fiber: per.fib * servings });
+/* a servings count as typed: positive and finite, or null */
+export const servingsValue = (raw: string | number): number | null => {
+  const n = typeof raw === "number" ? raw : parseFloat(String(raw).trim());
+  return isFinite(n) && n > 0 ? n : null;
 };
+const round1 = (n: number) => Math.round(n * 10) / 10;
+/* the food a staple logs: one serving by default */
+export function stapleFood(s: Staple, servings = 1): Omit<Food, "ts"> {
+  const m = scaleMacros(s.per, servings);
+  return { name: s.n, amt: servings === 1 ? s.serving : round1(servings) + " × " + s.serving, cal: m.cal, protein: m.protein, carbs: m.carbs, fat: m.fat, fiber: m.fiber };
+}
 
 export function dayType(db: Doc, k: string, planned: PlannedRun | null): "train" | "rest" {
   if (db.dtype[k]) return db.dtype[k];
@@ -66,6 +78,40 @@ export const foodOn = (db: Doc, k: string): Food[] => db.food[k] || [];
 export const totals = (list: Food[]) =>
   list.reduce((a, x) => ({ cal: a.cal + (x.cal || 0), p: a.p + (x.protein || 0), c: a.c + (x.carbs || 0), f: a.f + (x.fat || 0), fib: a.fib + (x.fiber || 0) }), { cal: 0, p: 0, c: 0, f: 0, fib: 0 });
 
+/* John's protein floor: a stored proteinTarget wins, else 190 g. Not the 200 g macro target. */
+export const PROTEIN_FLOOR = 190;
+export function proteinFloor(db: Doc): number {
+  for (const v of [db.settings?.proteinTarget, db.proteinTarget, db.profile?.proteinTarget]) {
+    if (typeof v === "number" && isFinite(v) && v > 0) return v;
+  }
+  return PROTEIN_FLOOR;
+}
+
+export interface GapPick { staple: Staple; protein: number; cal: number; fits: boolean; over: number }
+/* protein-forward staples only: at least 0.12 g protein per kcal (whey, chicken, beef, the quesadilla) */
+const proteinStaples = () => STAPLES.filter((s) => s.per.p / s.per.cal >= 0.12);
+/* A mild overshoot (a few bites) is fine when a better fit is also offered; a big one is not. */
+const MILD_OVER = 150;
+/* Two or three one-tap staples that close the gap, mindful of the calories left.
+ * Fitting options come first, densest protein first. When nothing fits (already over), the smallest
+ * calorie options are offered and labelled with their cost. */
+export function suggestProtein(left: number, calLeft: number, max = 3): GapPick[] {
+  if (!(left > 0)) return [];
+  const pick = (s: Staple): GapPick => ({ staple: s, protein: s.per.p, cal: s.per.cal, fits: s.per.cal <= calLeft, over: Math.max(0, s.per.cal - Math.max(0, calLeft)) });
+  const all = proteinStaples().map(pick);
+  const fitting = all.filter((x) => x.fits).sort((a, b) => b.protein / b.cal - a.protein / a.cal || a.cal - b.cal);
+  if (!fitting.length) return all.sort((a, b) => a.cal - b.cal || b.protein - a.protein).slice(0, max);
+  const near = all.filter((x) => !x.fits && x.cal - calLeft <= MILD_OVER).sort((a, b) => a.cal - b.cal);
+  return fitting.concat(near).slice(0, max);
+}
+/* the protein-gap card's numbers for one day, or null once protein is at or above the floor */
+export function proteinGap(db: Doc, k: string, calLeft: number) {
+  const floor = proteinFloor(db), eaten = totals(foodOn(db, k)).p;
+  const left = Math.ceil(floor - eaten);
+  if (eaten >= floor || left <= 0) return null;
+  return { floor, eaten, left, picks: suggestProtein(left, calLeft) };
+}
+
 export const mealForHour = (h: number): MealSlot => (h < 11 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack");
 export const mealOf = (x: Food): MealSlot => x.meal || mealForHour((x.ts ? new Date(x.ts) : new Date()).getHours());
 
@@ -78,6 +124,101 @@ export function addFoods(store: Store, k: string, items: Omit<Food, "ts">[], src
       fat: +(x.fat ?? 0) || 0, fiber: +(x.fiber ?? 0) || 0, meal: x.meal || mealForHour(new Date(now).getHours()), src, ts: now + i,
     }));
   });
+}
+
+/* the items logged in one meal slot */
+export const mealItems = (list: Food[], slot: MealSlot): Food[] => list.filter((x) => mealOf(x) === slot);
+
+/* Copies yesterday's items in one meal slot into the same slot on `k`. Other slots are left alone.
+ * Returns how many were copied (0 when yesterday's slot was empty: nothing is written). */
+export function copyMealFromYesterday(store: Store, k: string, slot: MealSlot): number {
+  const src = mealItems(foodOn(store.db, addDays(k, -1)), slot);
+  if (!src.length) return 0;
+  addFoods(store, k, src.map(({ name, amt, cal, protein, carbs, fat, fiber }) => ({ name, amt, cal, protein, carbs, fat, fiber, meal: slot })), "copy");
+  return src.length;
+}
+
+/* A saved meal from one slot's items, or null when that slot is empty or the name is blank. */
+export function mealFromSlot(list: Food[], slot: MealSlot, name: string, ts: number): SavedMeal | null {
+  const n = name.trim().slice(0, 40), items = mealItems(list, slot);
+  if (!n || !items.length) return null;
+  return { ts, name: n, items: items.map(({ name, amt, cal, protein, carbs, fat, fiber }) => ({ name, amt, cal, protein, carbs, fat, fiber })) };
+}
+export function saveMealFromSlot(store: Store, k: string, slot: MealSlot, name: string): SavedMeal | null {
+  const meal = mealFromSlot(foodOn(store.db, k), slot, name, store.stamp());
+  if (!meal) return null;
+  store.update((db) => { db.meals.push(meal); });
+  return meal;
+}
+
+/* ---------- editing a logged food ---------- */
+export interface FoodEditInput {
+  name: string; meal: MealSlot; mode: "servings" | "macros";
+  servings?: string; cal?: string; protein?: string; carbs?: string; fat?: string; fiber?: string;
+}
+const MEAL_SLOTS: MealSlot[] = ["breakfast", "lunch", "dinner", "snack"];
+/* a typed macro: blank is 0 only where allowed; negative or junk is an error */
+function macroValue(raw: string | undefined, label: string, blankOk: boolean): number | string {
+  const t = (raw ?? "").trim();
+  if (!t) return blankOk ? 0 : label + " is required.";
+  const n = Number(t);
+  if (!isFinite(n)) return label + " must be a number.";
+  if (n < 0) return label + " can't be negative.";
+  return n;
+}
+/* The entry an edit makes, or the reason it can't be saved. Name required, nothing negative, servings > 0. */
+export function applyFoodEdit(item: Food, input: FoodEditInput): { ok: true; food: Food } | { ok: false; error: string } {
+  const name = input.name.trim();
+  if (!name) return { ok: false, error: "Name is required." };
+  if (!MEAL_SLOTS.includes(input.meal)) return { ok: false, error: "Pick a meal." };
+  if (input.mode === "servings") {
+    const raw = (input.servings ?? "").trim();
+    const n = Number(raw);
+    if (!raw || !isFinite(n)) return { ok: false, error: "Servings must be a number." };
+    if (n <= 0) return { ok: false, error: "Servings must be more than 0." };
+    const amt = n === 1 ? item.amt : (item.amt ? round1(n) + " × " + item.amt : round1(n) + " servings");
+    return {
+      ok: true,
+      food: {
+        ...item, name, meal: input.meal, amt: amt ?? "",
+        cal: (item.cal || 0) * n, protein: (item.protein || 0) * n, carbs: (item.carbs || 0) * n, fat: (item.fat || 0) * n, fiber: (item.fiber || 0) * n,
+      },
+    };
+  }
+  const values: Record<string, number> = {};
+  for (const [key, label, blankOk] of [["cal", "Calories", false], ["protein", "Protein", false], ["carbs", "Carbs", true], ["fat", "Fat", true], ["fiber", "Fiber", true]] as const) {
+    const v = macroValue(input[key], label, blankOk);
+    if (typeof v === "string") return { ok: false, error: v };
+    values[key] = v;
+  }
+  return { ok: true, food: { ...item, name, meal: input.meal, cal: values.cal, protein: values.protein, carbs: values.carbs, fat: values.fat, fiber: values.fiber } };
+}
+
+/* finds a logged food by value: a sync may have replaced the day's list since it was drawn */
+function findFood(list: Food[], item: Food): number {
+  const i = list.findIndex((x) => Sync.same(x, item));
+  return i >= 0 ? i : list.findIndex((x) => (x.ts || 0) === (item.ts || 0) && x.name === item.name && (x.amt || "") === (item.amt || "") && x.cal === item.cal);
+}
+/* Saves an edited entry in place, keeping its timestamp. The sync key is [ts, name, amt, cal], so when an
+ * edit changes it the old record gets a tombstone and the new one a later rev: other devices drop the old
+ * copy instead of keeping both, and the edit survives even if it lands back on an earlier key. */
+export function editFood(store: Store, k: string, item: Food, next: Food): boolean {
+  const path = "food." + k;
+  const list = store.db.food[k] || [];
+  const i = findFood(list, item);
+  if (i < 0) return false;
+  store.update((db) => {
+    const day = db.food[k];
+    const old = day[i];
+    const rec: Food = { ...old, ...next, ts: old.ts };
+    if (old.ts === undefined) delete rec.ts;
+    if (Sync.keyOf(path, old) !== Sync.keyOf(path, rec)) {
+      Sync.forget(db, path, day, i);
+      rec.rev = Sync.stamp(db) + 1;
+    }
+    day[i] = rec;
+  });
+  return true;
 }
 
 export function foodStreak(db: Doc, today: string) {

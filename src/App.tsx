@@ -12,7 +12,7 @@ import { useAtom } from "./ui/atom";
 import { Icon, type IconName } from "./ui/icons";
 import { APP_VERSION } from "./version";
 import { CoachSheet } from "./views/Coach";
-import { AiFoodSheet, AmountSheet, DigestSheet, QuickAddSheet, RecipeSheet, SaveMealSheet, TargetsSheet } from "./views/foodSheets";
+import { AiFoodSheet, AmountSheet, DigestSheet, FoodEditSheet, QuickAddSheet, RecipeSheet, SaveMealSheet, TargetsSheet } from "./views/foodSheets";
 import { Fuel } from "./views/Fuel";
 import { Onboarding } from "./views/Onboarding";
 import { Run } from "./views/Run";
@@ -27,7 +27,7 @@ const VIEWS = { today: Today, train: Train, run: Run, fuel: Fuel };
 const SHEETS: Record<string, (props: any) => JSX.Element> = {
   settings: SettingsSheet, calendar: CalendarSheet, quicklog: QuickLogSheet, weight: WeightSheet, runlog: RunLogSheet, feel: FeelSheet,
   picker: PickerSheet, muscle: MuscleSheet, plan: PlanSheet, shoe: ShoeSheet, run: RunDetail, onboarding: Onboarding, coach: CoachSheet,
-  amount: AmountSheet, quickadd: QuickAddSheet, aifood: AiFoodSheet, savemeal: SaveMealSheet, targets: TargetsSheet, recipe: RecipeSheet, digest: DigestSheet,
+  amount: AmountSheet, quickadd: QuickAddSheet, aifood: AiFoodSheet, savemeal: SaveMealSheet, foodedit: FoodEditSheet, targets: TargetsSheet, recipe: RecipeSheet, digest: DigestSheet,
 };
 
 function Header() {

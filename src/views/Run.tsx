@@ -13,7 +13,7 @@ import { Icon } from "../ui/icons";
 import { Bar, Card, Skeleton } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
 import { DebriefText } from "./debrief";
-import { Insights } from "./Insights";
+import { BodyInsights, Insights } from "./Insights";
 import { CoachCardView, FeelCheckin, ReadinessCard } from "./shared";
 
 const short = { weekday: "short", month: "numeric", day: "numeric" } as const;
@@ -337,6 +337,7 @@ export function Run() {
         )}
         <Fitness day={day} />
         {store.strava.connected && <Insights />}
+        <BodyInsights />
       </div>
       <div class="col">
         {store.connected() && store.strava.connected === false && (

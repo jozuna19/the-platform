@@ -31,6 +31,7 @@ describe("44px touch targets", () => {
     [".link", "min-height"], [".link", "min-width"], [".segmented button", "min-height"], [".rest button", "min-height"],
     [".stepper > button", "width"], [".foodrow select", "min-height"], [".foodrow .btn", "min-height"],
     [".btn", "min-height"], [".check", "min-height"], [".planweek button", "min-height"], [".howto summary", "min-height"],
+    [".habit", "min-height"], [".gap-pick", "min-height"], [".food-open", "min-height"], // PR 3: Daily Stack toggles, protein-gap picks, tap-to-edit food rows
   ])("%s %s", (selector, prop) => {
     expect(px(rule(selector), prop)).toBeGreaterThanOrEqual(44);
   });

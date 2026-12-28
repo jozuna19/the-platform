@@ -21,9 +21,13 @@ export interface DayLog {
 export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string }
 export interface ManualRun { mi: number; t: string; d: string; ts?: number }
 export interface Weight { d: string; v: number }
+/* Daily Stack manual habits for one day. Each habit carries when it was last tapped, so an uncheck on one
+ * device beats an older check on another, and two devices tapping different habits both keep theirs. */
+export interface StackDay { creatine?: boolean; creatineTs?: number; electrolytes?: boolean; electrolytesTs?: number; ts?: number }
 export interface Food {
   name: string; amt?: string; cal: number; protein: number; carbs?: number; fat?: number; fiber?: number;
-  meal?: MealSlot; src?: string; ts?: number;
+  /* rev: set when an edit changed the record's sync key, so it outlives the old key's tombstone */
+  meal?: MealSlot; src?: string; ts?: number; rev?: number;
 }
 export type MealSlot = "breakfast" | "lunch" | "dinner" | "snack";
 export interface SavedMeal { name: string; items: Food[]; ts?: number }
@@ -54,6 +58,8 @@ export interface Settings {
   voiceEngine?: "device" | "eleven"; elevenVoiceId?: string; elevenVoiceName?: string; defaultShoe?: string | null;
   /* which pair was the default from when ("YYYY-MM-DDTHH:MM", "" = always); keeps old runs on their shoes */
   shoeHistory?: { id: string | null; from: string }[];
+  /* daily protein floor in grams, when he has set one (the Daily Stack and the protein-gap card use 190 otherwise) */
+  proteinTarget?: number;
 }
 
 export interface Doc {
@@ -77,6 +83,10 @@ export interface Doc {
   runProfile: RunProfile | null;
   genPlan: PlannedRun[] | null;
   shoes: Shoe[] | null;
+  stack: Record<string, StackDay>;
+  /* a protein floor stored by an older build or the coach, read if present */
+  proteinTarget?: number;
+  profile?: { proteinTarget?: number } | null;
   runShoe?: Record<string, string>;
   readyApplied?: Record<string, { from?: { type: RunType; mi: number; note: string }; ts?: number; undone?: boolean } | null>;
 }

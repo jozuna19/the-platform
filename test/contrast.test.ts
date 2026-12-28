@@ -104,6 +104,61 @@ for (const [name, theme] of Object.entries(THEMES)) {
   });
 }
 
+/* PR 3: Daily Stack, protein gap, progression cues, priority volume and inline form errors. */
+const colorIn = (selector: string) => rule(selector).match(/(?:^|[;\s])color:\s*([^;]+);/)?.[1].trim();
+describe("PR 3 styles use the tested text tokens", () => {
+  test.each([
+    ['.cue[data-kind="progress"]', "var(--emerald)"], ['.cue[data-kind="build"]', "var(--cyan)"], ['.cue[data-kind="hold"]', "var(--warn)"],
+    [".form-error", "var(--danger)"], [".meal-note", "var(--warn)"], [".pvol-over", "var(--warn)"], [".gap-pick small", "var(--muted)"],
+    [".habit small", "var(--muted)"], [".tile small.mono", "var(--text)"], [".gap-left b", "var(--cyan)"],
+  ])("%s is %s", (selector, token) => {
+    expect(colorIn(selector)).toBe(token);
+  });
+});
+for (const [name, theme] of Object.entries(THEMES)) {
+  describe(name + " theme: PR 3 pairs meet WCAG AA", () => {
+    const c = (token: string) => parse("var(--" + token + ")", theme);
+    const solid = (token: string): RGB => { const [r, g, b] = c(token); return [r, g, b]; };
+    const surface = solid("surface"), bg = solid("bg");
+    const fillOnCard = over(c("fill"), surface);
+    const sheet = over(c("glass-strong"), bg); // sheets are frosted glass over the page
+    const habitOn = tint(c("emerald"), mixPct('.habit[aria-pressed="true"]', "emerald"), surface);
+    const text: [string, RGB, RGB][] = [
+      ["progression cue: progress", solid("emerald"), surface],
+      ["progression cue: build reps", solid("cyan"), surface],
+      ["progression cue: hold weight", solid("warn"), surface],
+      ["progression cue detail", solid("muted"), surface],
+      ["inline form error on a card", solid("danger"), surface],
+      ["inline form error in a sheet", solid("danger"), sheet],
+      ["muted label in a sheet", solid("muted"), sheet],
+      ["meal-slot note", solid("warn"), surface],
+      ["above-range note", solid("warn"), surface],
+      ["protein gap grams", solid("cyan"), surface],
+      ["protein gap pick", solid("text"), fillOnCard],
+      ["protein gap pick detail", solid("muted"), fillOnCard],
+      ["staple tile macros", solid("text"), fillOnCard],
+      ["habit label", solid("text"), fillOnCard],
+      ["habit detail", solid("muted"), fillOnCard],
+      ["checked habit label", solid("text"), habitOn],
+      ["checked habit detail", solid("muted"), habitOn],
+    ];
+    test.each(text)("%s (4.5:1)", (_label, fg, ground) => {
+      expect(contrast(fg, ground)).toBeGreaterThanOrEqual(4.5);
+    });
+    /* WCAG 1.4.11: progress bars, ring segments and the habit check are graphics: 3:1 against what is next to them */
+    const graphics: [string, RGB, RGB][] = [
+      ["volume bar (below range) vs its track", solid("cyan"), fillOnCard],
+      ["volume bar (in range) vs its track", solid("emerald"), fillOnCard],
+      ["done ring segment vs the card", solid("emerald"), surface],
+      ["habit check mark on its green box", surface, solid("emerald")],
+      ["checked habit border vs the card", solid("emerald"), surface],
+    ];
+    test.each(graphics)("%s (3:1)", (_label, fg, ground) => {
+      expect(contrast(fg, ground)).toBeGreaterThanOrEqual(3);
+    });
+  });
+}
+
 describe("light theme colours", () => {
   test("no longer use the measured failures", () => {
     expect(LIGHT.ember.toLowerCase()).not.toBe("#e8461a");
