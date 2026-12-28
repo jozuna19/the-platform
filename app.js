@@ -478,12 +478,23 @@ function drawWeightChart(w){
 }
 
 /* ---------- Apple Health stats (Body tab) ---------- */
+// The Worker stamps every day a sync touches, so the newest stamp is when data last arrived.
+function lastSync(){
+  var at=Object.keys(HEALTH).reduce(function(a,d){return Math.max(a,HEALTH[d].updated||0);},0);
+  if(!at) return null;
+  var min=Math.max(0,Math.floor((Date.now()-at)/60000)), days=Math.floor(min/1440);
+  var ago=min<1?"just now":min<60?min+" min ago":!days?Math.floor(min/60)+" h ago":days+(days===1?" day ago":" days ago");
+  return {text:"Last synced "+ago,stale:days>0};
+}
 function drawHealthStats(){
   var el=document.getElementById("healthStats"); if(!el) return;
   var hd=HEALTH[iso(viewing)]||{}, m=hd.metrics||{}, burned=Math.round(hd.kcalToday||0);
   var have=burned||m.steps!=null||m.move!=null||m.exerciseMin!=null||m.distanceMi!=null;
-  document.getElementById("healthPanel").style.display=have?"block":"none";
-  if(!have) return;
+  var sync=lastSync(), line=document.getElementById("healthSync");
+  document.getElementById("healthPanel").style.display=have||sync?"block":"none";
+  line.textContent=sync?sync.text+(sync.stale?" · check your sync app":""):"";
+  line.style.color=sync&&sync.stale?"var(--gold)":"var(--muted)";
+  if(!have){ el.innerHTML=""; return; }
   function tile(v,l){return '<div class="ring"><div class="rv num">'+v+'</div><div class="rk">'+l+'</div></div>';}
   var h="";
   if(m.steps!=null) h+=tile(Math.round(m.steps).toLocaleString(),"steps");
@@ -1906,6 +1917,7 @@ function drawHome(){
   if(m.steps!=null)hStats.push(Math.round(m.steps).toLocaleString()+" steps");
   if(m.move!=null)hStats.push(Math.round(m.move)+" move");
   if(burned)hStats.push(burned+" workout cal");
+  var sync=lastSync();
   var greeting=(TODAY.getHours()<12?"Good morning":TODAY.getHours()<18?"Good afternoon":"Good evening");
   function card(view,ic,t,v,sub){return '<button class="homecard" data-go="'+view+'"><span class="hc-ic">'+ic+'</span><span class="hc-main"><span class="hc-t">'+t+'</span><span class="hc-v">'+esc(v)+(sub?'<small style="display:block;color:var(--muted);font-size:12px;margin-top:2px">'+esc(sub)+'</small>':'')+'</span></span><span class="hc-arrow">›</span></button>';}
   box.innerHTML=
@@ -1923,7 +1935,7 @@ function drawHome(){
       card("run","🏃","Today's run",rV,cc?cc.headline:null)+
       card("train","🏋️","Today's workout",woV)+
       '<div class="homerow">'+card("body","📊","Bodyweight",wV)+card("food","🍽️","Eaten today",Math.round(tot.cal)+" kcal · "+Math.round(tot.p)+"g P")+'</div>'+
-      (hStats.length?card("body","⌚","Apple Health",hStats.join(" · ")):"")+
+      (hStats.length||sync?card("body","⌚","Apple Health",hStats.join(" · ")||"Nothing yet today",sync&&sync.text):"")+
     '</div>';
   var val=Math.abs(remain); countUp(box.querySelector(".hero-cal .cu"),_heroLast,val); _heroLast=val;
 }
@@ -2278,7 +2290,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=50; // bump this + version.json + ?v= on every release
+var APPVER=51; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
