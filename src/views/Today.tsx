@@ -1,0 +1,142 @@
+import { goTab, openSheet, today, useStore, viewing } from "../data/app";
+import { lastSync } from "../domain/body";
+import { gapDays, niceDate } from "../domain/dates";
+import { dayMuscles, recovering, runMuscles } from "../domain/muscles";
+import { pillars, type Pillar } from "../domain/pillars";
+import { fmtPace, goalRace, MARATHON_DAY, paceFor, planDone, planFor, planLabel, curZones, RUN_TYPE, runsOn, splitRun } from "../domain/run";
+import { chosenKind, DAY_KINDS, isDayDone, plannedKind, sessionFor, setsSummary } from "../domain/training";
+import { useAtom } from "../ui/atom";
+import { BodyModel } from "../ui/BodyModel";
+import { Icon } from "../ui/icons";
+import { Card, Stat } from "../ui/kit";
+import { OrbitHud } from "../ui/OrbitHud";
+import { WeekStrip } from "../ui/WeekStrip";
+import { CoachCardView, ReadinessCard, WeightCard } from "./shared";
+
+export function dayHighlight(store: ReturnType<typeof useStore>, k: string) {
+  const kind = plannedKind(store.db, k), plan = planFor(store.db, k);
+  const run = plan?.type ?? splitRun(store.db, k);
+  const targets = !kind && run ? runMuscles(run) : dayMuscles(store.db, k, kind);
+  return { ...targets, recovering: recovering(store.db, k) };
+}
+
+function Countdown({ day }: { day: string }) {
+  const store = useStore();
+  const left = gapDays(day, MARATHON_DAY), goal = goalRace(store.db, day);
+  if (left < 0) return null;
+  return (
+    <button class="countdown" onClick={() => goTab("run")}>
+      <Icon name="flag" size={16} />
+      <span><b>Atlanta Marathon</b><small>March 7, 2027{goal && goal.d < MARATHON_DAY ? " · next: " + goal.name : ""}</small></span>
+      <span class="countdown-n mono">{left}<small>{left === 1 ? "day" : "days"}</small></span>
+    </button>
+  );
+}
+
+function Sessions({ day }: { day: string }) {
+  const store = useStore();
+  const db = store.db, kind = plannedKind(db, day), plan = planFor(db, day);
+  const done = plan ? planDone(store.strava, plan) : null;
+  const info = kind ? DAY_KINDS[kind] : null;
+  const session = sessionFor(db, day), sets = setsSummary(db, day);
+  const zones = curZones(db, store.strava, day);
+  const open = splitRun(db, day), ran = open ? runsOn(store.strava, day)[0] : null;
+  return (
+    <Card title="Session" brackets>
+      {info && (
+        <button class="session" onClick={() => goTab("train")} data-done={isDayDone(db, day) || undefined}>
+          <span class="session-icon ember"><Icon name="train" /></span>
+          <span class="session-main">
+            <b>{info.name}{info.rest ? " day" : ""}</b>
+            <small>{info.rest ? "Hit protein, get your steps." : info.cardio ? (db.log[day]?.done ? "Logged" : "Not logged yet") : session.exercises.slice(0, 3).map((x) => x.name).join(" · ") || info.tag}</small>
+          </span>
+          <span class="session-end mono">{!info.rest && !info.cardio && sets.total ? sets.done + "/" + sets.total : ""}<Icon name="right" size={16} /></span>
+        </button>
+      )}
+      {plan && (
+        <button class="session" onClick={() => goTab("run")} data-done={!!done || undefined}>
+          <span class="session-icon cyan"><Icon name="run" /></span>
+          <span class="session-main">
+            <b>{planLabel(plan)}</b>
+            <small>{done ? "Done · " + done.mi.toFixed(2) + " mi @ " + fmtPace(done.runs[0].paceSec) : paceFor(plan, zones)}</small>
+          </span>
+          <span class="session-end"><Icon name="right" size={16} /></span>
+        </button>
+      )}
+      {open && (
+        <button class="session" onClick={() => goTab("run")} data-done={!!ran || undefined}>
+          <span class="session-icon cyan"><Icon name="run" /></span>
+          <span class="session-main">
+            <b>{RUN_TYPE[open].n}{open === "long" ? "" : " run"}</b>
+            <small>{ran ? "Done · " + ran.mi.toFixed(2) + " mi @ " + fmtPace(ran.paceSec) : RUN_TYPE[open].pace}</small>
+          </span>
+          <span class="session-end"><Icon name="right" size={16} /></span>
+        </button>
+      )}
+      {!info && !plan && !open && (
+        <button class="session" onClick={() => goTab("train")}>
+          <span class="session-icon ember"><Icon name="plus" /></span>
+          <span class="session-main"><b>Nothing on the plan</b><small>Pick what you're training on the Train tab.</small></span>
+          <span class="session-end"><Icon name="right" size={16} /></span>
+        </button>
+      )}
+    </Card>
+  );
+}
+
+function HealthCard({ day }: { day: string }) {
+  const store = useStore();
+  const hd = store.health[day] || {}, m = hd.metrics || {}, burned = Math.round(hd.kcalToday || 0);
+  const sync = lastSync(store.health);
+  const tiles: [string, string][] = [];
+  if (m.steps != null) tiles.push([Math.round(m.steps).toLocaleString("en-US"), "steps"]);
+  if (m.move != null) tiles.push([String(Math.round(m.move)), "move cal"]);
+  if (m.exerciseMin != null) tiles.push([String(Math.round(m.exerciseMin)), "exercise min"]);
+  if (m.distanceMi != null) tiles.push([m.distanceMi.toFixed(2), "miles"]);
+  if (burned) tiles.push([String(burned), "workout cal"]);
+  if (!tiles.length && !sync) return null;
+  return (
+    <Card title="Apple Health">
+      {tiles.length ? <div class="stats">{tiles.map(([v, l]) => <Stat key={l} v={v} l={l} />)}</div> : <p class="muted small">Nothing yet for this day.</p>}
+      {sync && <p class={"small " + (sync.stale ? "warn" : "muted")}>{sync.text}{sync.stale ? " · check your sync app" : ""}</p>}
+    </Card>
+  );
+}
+
+export function Today() {
+  const store = useStore();
+  const day = useAtom(viewing), now = useAtom(today);
+  const list = pillars(store, day);
+  const pick = (key: Pillar["key"]) => {
+    if (key === "move") return document.getElementById("health")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    goTab(key === "fuel" ? "fuel" : list[0].label === "Run" ? "run" : "train");
+  };
+  const kind = chosenKind(store.db, day) ?? plannedKind(store.db, day);
+  return (
+    <div class="view view-today">
+      <div class="col">
+        <WeekStrip />
+        <Countdown day={now} />
+        {!store.connected() && (
+          <Card title="Cloud sync is off">
+            <p class="muted small">Connect to sync across devices and turn on the coach, Strava and Apple Health.</p>
+            <button class="btn full" onClick={() => openSheet("settings")}>Connect</button>
+          </Card>
+        )}
+        <Card class="hud-card" brackets title="Orbital telemetry" right={<span class="muted small">{day === now ? "live" : niceDate(day)}</span>}>
+          <OrbitHud pillars={list} onPick={pick} />
+        </Card>
+        <Sessions day={day} />
+        {day === now && <CoachCardView />}
+        {day === now && <ReadinessCard />}
+      </div>
+      <div class="col">
+        <Card title={"Muscle map · " + (kind ? DAY_KINDS[kind].name : planFor(store.db, day) ? "Run" : "Open")} brackets class="model-card">
+          <BodyModel highlight={dayHighlight(store, day)} day={day} />
+        </Card>
+        <WeightCard day={day} />
+        <div id="health"><HealthCard day={day} /></div>
+      </div>
+    </div>
+  );
+}
