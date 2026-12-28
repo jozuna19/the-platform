@@ -478,12 +478,23 @@ function drawWeightChart(w){
 }
 
 /* ---------- Apple Health stats (Body tab) ---------- */
+// The Worker stamps every day a sync touches, so the newest stamp is when data last arrived.
+function lastSync(){
+  var at=Object.keys(HEALTH).reduce(function(a,d){return Math.max(a,HEALTH[d].updated||0);},0);
+  if(!at) return null;
+  var min=Math.max(0,Math.floor((Date.now()-at)/60000)), days=Math.floor(min/1440);
+  var ago=min<1?"just now":min<60?min+" min ago":!days?Math.floor(min/60)+" h ago":days+(days===1?" day ago":" days ago");
+  return {text:"Last synced "+ago,stale:days>0};
+}
 function drawHealthStats(){
   var el=document.getElementById("healthStats"); if(!el) return;
   var hd=HEALTH[iso(viewing)]||{}, m=hd.metrics||{}, burned=Math.round(hd.kcalToday||0);
   var have=burned||m.steps!=null||m.move!=null||m.exerciseMin!=null||m.distanceMi!=null;
-  document.getElementById("healthPanel").style.display=have?"block":"none";
-  if(!have) return;
+  var sync=lastSync(), line=document.getElementById("healthSync");
+  document.getElementById("healthPanel").style.display=have||sync?"block":"none";
+  line.textContent=sync?sync.text+(sync.stale?" · check your sync app":""):"";
+  line.style.color=sync&&sync.stale?"var(--gold)":"var(--muted)";
+  if(!have){ el.innerHTML=""; return; }
   function tile(v,l){return '<div class="ring"><div class="rv num">'+v+'</div><div class="rk">'+l+'</div></div>';}
   var h="";
   if(m.steps!=null) h+=tile(Math.round(m.steps).toLocaleString(),"steps");
@@ -1858,7 +1869,7 @@ function renderRunDetail(d){
     h+='<section class="panel" style="padding:12px 14px"><h3>Mile splits</h3><table><thead><tr><th>Mi</th><th style="text-align:right">Pace</th><th style="text-align:right">HR</th><th style="text-align:right">Elev</th></tr></thead><tbody>'+d.splits.map(function(s){return '<tr><td>'+(s.mi<0.95?s.mi.toFixed(2):s.n)+'</td><td class="n"'+(s.paceSec===fastest?' style="color:var(--gold);font-weight:700"':'')+'>'+fmtPace(s.paceSec)+'</td><td class="n">'+(s.avgHr||"—")+'</td><td class="n">'+(s.elevFt>0?"+":"")+s.elevFt+'</td></tr>';}).join("")+'</tbody></table></section>'; }
   if(d.bestEfforts&&d.bestEfforts.length){ h+='<section class="panel" style="padding:12px 14px"><h3>Best efforts</h3><div class="sugchips">'+d.bestEfforts.map(function(e){return '<span class="sugchip" style="cursor:default">'+esc(e.name)+' <b class="num" style="margin-left:6px">'+fmtSec(e.sec)+'</b>'+(e.pr?' <span style="color:var(--gold)">PR'+(e.pr>1?" #"+e.pr:"")+'</span>':'')+'</span>';}).join("")+'</div></section>'; }
   if(d.laps&&d.laps.length>1){ h+='<section class="panel" style="padding:12px 14px"><h3>Laps</h3><table><thead><tr><th>Lap</th><th style="text-align:right">Dist</th><th style="text-align:right">Pace</th><th style="text-align:right">HR</th></tr></thead><tbody>'+d.laps.map(function(l){return '<tr><td>'+l.n+'</td><td class="n">'+l.mi.toFixed(2)+'</td><td class="n">'+fmtPace(l.paceSec)+'</td><td class="n">'+(l.avgHr||"—")+'</td></tr>';}).join("")+'</tbody></table></section>'; }
-  var meta=[]; if(d.device)meta.push(d.device); if(d.gear)meta.push(d.gear); if(d.city)meta.push(d.city); if(d.elevHighFt!=null)meta.push("elev "+d.elevLowFt+"–"+d.elevHighFt+" ft"); if(d.start)meta.push("started "+new Date(d.start).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"}));
+  var meta=[]; if(d.device)meta.push(d.device); if(d.gear)meta.push(d.gear); if(d.city)meta.push(d.city); if(d.elevHighFt!=null)meta.push("elev "+d.elevLowFt+"–"+d.elevHighFt+" ft"); if(d.start)meta.push("started "+new Date(wallTime(d.start)).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit",timeZone:"UTC"}));
   if(meta.length) h+='<div class="empty" style="padding:4px 0 12px">'+esc(meta.join(" · "))+'</div>';
   h+='<section class="panel debrief" id="rdDeb"><h3>Rocky\'s breakdown</h3>'+debriefHtml(DEBRIEF[d.id]||{loading:true})+'</section>';
   var curShoe=shoeOf({id:d.id,date:d.date});
@@ -1906,6 +1917,7 @@ function drawHome(){
   if(m.steps!=null)hStats.push(Math.round(m.steps).toLocaleString()+" steps");
   if(m.move!=null)hStats.push(Math.round(m.move)+" move");
   if(burned)hStats.push(burned+" workout cal");
+  var sync=lastSync();
   var greeting=(TODAY.getHours()<12?"Good morning":TODAY.getHours()<18?"Good afternoon":"Good evening");
   function card(view,ic,t,v,sub){return '<button class="homecard" data-go="'+view+'"><span class="hc-ic">'+ic+'</span><span class="hc-main"><span class="hc-t">'+t+'</span><span class="hc-v">'+esc(v)+(sub?'<small style="display:block;color:var(--muted);font-size:12px;margin-top:2px">'+esc(sub)+'</small>':'')+'</span></span><span class="hc-arrow">›</span></button>';}
   box.innerHTML=
@@ -1923,7 +1935,7 @@ function drawHome(){
       card("run","🏃","Today's run",rV,cc?cc.headline:null)+
       card("train","🏋️","Today's workout",woV)+
       '<div class="homerow">'+card("body","📊","Bodyweight",wV)+card("food","🍽️","Eaten today",Math.round(tot.cal)+" kcal · "+Math.round(tot.p)+"g P")+'</div>'+
-      (hStats.length?card("body","⌚","Apple Health",hStats.join(" · ")):"")+
+      (hStats.length||sync?card("body","⌚","Apple Health",hStats.join(" · ")||"Nothing yet today",sync&&sync.text):"")+
     '</div>';
   var val=Math.abs(remain); countUp(box.querySelector(".hero-cal .cu"),_heroLast,val); _heroLast=val;
 }
@@ -2278,7 +2290,7 @@ drawVoiceBtn();
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js?v=44").catch(function(){}); }
 
 /* ---------- auto-update: tell John when a new version is live ---------- */
-var APPVER=50; // bump this + version.json + ?v= on every release
+var APPVER=51; // bump this + version.json + ?v= on every release
 function checkUpdate(){
   fetch("version.json?t="+Date.now(),{cache:"no-store"})
    .then(function(r){return r.ok?r.json():null;})
