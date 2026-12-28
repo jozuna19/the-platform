@@ -10,7 +10,7 @@ import {
 } from "../domain/training";
 import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
-import { BodyModel } from "../ui/BodyModel";
+import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
 import { Bar, Card, Stepper } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
@@ -227,6 +227,8 @@ export function Train() {
   const last = kind ? lastSessionOf(db, kind, day) : null;
   const selected = session.exercises.find((x) => x.name === picked) || session.exercises.find((x) => x.done < x.target) || session.exercises[0];
   const highlight = selected ? { ...musclesFor(selected.name), recovering: recovering(db, day) } : dayHighlight(store, day);
+  /* folded on phones by default so the workout header and first exercise are on screen; stays foldable mid-workout */
+  const [mapOpen, toggleMap] = useMapOpen("train", true);
 
   return (
     <div class="view view-train">
@@ -244,8 +246,9 @@ export function Train() {
           {(changing || (!info)) && <KindGrid day={day} current={kind} onPick={() => setChanging(false)} />}
         </Card>
 
-        <Card title={selected ? "Targets · " + selected.name : "Muscle map"} brackets class="model-card">
-          <BodyModel highlight={highlight} day={day} height={340} />
+        <Card title={selected ? "Targets · " + selected.name : "Muscle map"} brackets class="model-card"
+          right={<MapToggle open={mapOpen} onToggle={toggleMap} controls="train-map" />}>
+          <BodyModel highlight={highlight} day={day} height={340} collapsed={!mapOpen} id="train-map" />
         </Card>
       </div>
 

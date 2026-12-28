@@ -4,7 +4,11 @@ import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
 import { autoDowngrade } from "../domain/run";
 import { coachKey, todayPayload } from "../domain/coach";
+import { createPwa } from "./pwa";
+import { createRestTimer } from "./restTimer";
 import { createStore } from "./store";
+import { applyThemeMeta } from "../ui/themeMeta";
+import { createWakeLock } from "../ui/wakeLock";
 
 export const store = createStore({
   storage: localStorage,
@@ -62,7 +66,7 @@ function storedTheme(): Theme {
 export const theme = atom<Theme>(storedTheme());
 function applyTheme(t: Theme) {
   document.documentElement.dataset.theme = t;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t === "light" ? "#F4F6FA" : "#05070C");
+  applyThemeMeta(document, t); // address bar colour and the iOS status bar text
 }
 export function toggleTheme() {
   const next = theme.get() === "dark" ? "light" : "dark";
@@ -72,9 +76,6 @@ export function toggleTheme() {
 }
 
 /* ---------- rest timer ---------- */
-export const rest = atom<{ left: number; total: number } | null>(null);
-let restTick = 0;
-let restEnds = 0;
 let audio: AudioContext | null = null;
 
 function beep() {
@@ -88,37 +89,34 @@ function beep() {
   o.start();
   o.stop(audio.currentTime + 0.25);
 }
-function tickRest() {
-  const cur = rest.get();
-  if (!cur) return;
-  const left = Math.max(0, Math.ceil((restEnds - Date.now()) / 1000)); // wall clock: survives a locked phone
-  if (left === cur.left) return;
-  rest.set({ ...cur, left });
-  if (left === 0) {
-    window.clearInterval(restTick);
-    beep();
-    window.setTimeout(() => { if (rest.get()?.left === 0) rest.set(null); }, 4000);
-  }
-}
+/* wall clock plus storage: survives a locked phone, tab switches, and Safari being closed mid-rest */
+const restTimer = createRestTimer({
+  storage: localStorage,
+  now: () => Date.now(),
+  setInterval: (fn, ms) => window.setInterval(fn, ms),
+  clearInterval: (id) => window.clearInterval(id),
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (id) => window.clearTimeout(id),
+  onDone: beep,
+});
+export const rest = restTimer.state;
 export function startRest(sec = store.db.settings.restSec || 90) {
   try { audio ||= new AudioContext(); void audio.resume(); } catch { /* no sound */ } // must be created inside a tap
-  window.clearInterval(restTick);
-  restEnds = Date.now() + sec * 1000;
-  rest.set({ left: sec, total: sec });
-  restTick = window.setInterval(tickRest, 250);
+  restTimer.start(sec);
 }
-export function adjustRest(delta: number) {
-  const cur = rest.get();
-  if (!cur) return;
-  const left = Math.max(5, cur.left + delta);
-  if (cur.left === 0) return startRest(left);
-  restEnds = Date.now() + left * 1000;
-  rest.set({ left, total: Math.max(cur.total, left) });
-}
-export function stopRest() {
-  window.clearInterval(restTick);
-  rest.set(null);
-}
+export const adjustRest = (delta: number) => restTimer.adjust(delta);
+export const stopRest = () => restTimer.stop();
+
+/* ---------- screen wake lock ---------- */
+export const wakeLock = createWakeLock(navigator as never, document);
+
+/* ---------- service worker ---------- */
+export const pwa = createPwa({
+  sw: navigator.serviceWorker,
+  base: import.meta.env.BASE_URL,
+  reload: () => location.reload(),
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+});
 
 /* ---------- background jobs ---------- */
 export const coachCardState = atom<"idle" | "loading" | "error">("idle");
@@ -178,6 +176,8 @@ function rollDay() {
 
 export function boot() {
   applyTheme(theme.get());
+  restTimer.resume(); // a rest that was running when the page closed picks up where it is now
+  window.addEventListener("pageshow", (e) => { if (e.persisted) restTimer.tick(); }); // back from the bfcache
   if (store.connected()) syncAll();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;

@@ -2,8 +2,11 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import gsap from "gsap";
 import {
-  adjustRest, flash, goTab, openSheet, rest, sheet, stopRest, tab, theme, toastMessage, today, toggleTheme, useStore, type Tab,
+  adjustRest, flash, goTab, openSheet, pwa, rest, sheet, stopRest, tab, theme, toastMessage, today, toggleTheme, useStore, viewing, wakeLock, type Tab,
 } from "./data/app";
+import { swWaiting } from "./data/pwa";
+import { sessionFor } from "./domain/training";
+import { wantWakeLock } from "./ui/wakeLock";
 import { niceDate } from "./domain/dates";
 import { useAtom } from "./ui/atom";
 import { Icon, type IconName } from "./ui/icons";
@@ -65,6 +68,13 @@ function Dock() {
 
 function RestTimer() {
   const r = useAtom(rest);
+  /* while it floats above the dock the page gets extra bottom room, so nothing ends up stuck under it */
+  useEffect(() => {
+    const root = document.documentElement;
+    if (r) root.dataset.rest = "";
+    else delete root.dataset.rest;
+  }, [!!r]);
+  useEffect(() => () => { delete document.documentElement.dataset.rest; }, []);
   if (!r) return null;
   const clock = Math.floor(r.left / 60) + ":" + String(r.left % 60).padStart(2, "0");
   return (
@@ -72,22 +82,41 @@ function RestTimer() {
       <span class="rest-fill" style={{ transform: `scaleX(${r.total ? r.left / r.total : 0})` }} />
       <Icon name="timer" />
       <b class="mono">{r.left ? clock : "Go"}</b>
-      <button onClick={() => adjustRest(-15)} class="mono">−15</button>
-      <button onClick={() => adjustRest(15)} class="mono">+15</button>
+      <button onClick={() => adjustRest(-15)} class="mono" aria-label="15 seconds less">−15</button>
+      <button onClick={() => adjustRest(15)} class="mono" aria-label="15 seconds more">+15</button>
       <button onClick={stopRest}>Skip</button>
     </div>
   );
 }
 
-/* the classic app's update banner: a newer version.json means this page is stale */
+/* The screen stays on through rests and an in-progress session (see wantWakeLock). */
+function KeepAwake() {
+  const store = useStore();
+  const r = useAtom(rest), current = useAtom(tab), day = useAtom(viewing), now = useAtom(today);
+  const [clock, setClock] = useState(Date.now());
+  useEffect(() => { const t = window.setInterval(() => setClock(Date.now()), 60000); return () => window.clearInterval(t); }, []);
+  const lastSetAt = store.db.lifts.reduce((a, x) => (x.d === now && (x.ts || 0) > a ? x.ts || 0 : a), 0);
+  const on = wantWakeLock({
+    resting: !!r && r.left > 0, onTrain: current === "train", viewingToday: day === now,
+    finished: sessionFor(store.db, now).finished, lastSetAt, now: Math.max(clock, Date.now()),
+  });
+  useEffect(() => { void wakeLock.set(on); }, [on]);
+  useEffect(() => () => void wakeLock.set(false), []);
+  return null;
+}
+
+/* The update banner: a newer version.json means this page is stale, and a waiting service worker means the
+ * new version is already downloaded. It stays out of the way while a rest is counting down and never
+ * reloads by itself; the rest timer survives the reload anyway. */
 function UpdateBar() {
   const [stale, setStale] = useState(false);
+  const waiting = useAtom(swWaiting), resting = !!useAtom(rest);
   useEffect(() => {
     const check = () => {
       if (document.hidden) return;
       fetch("version.json?t=" + Date.now(), { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
-        .then((j) => { if (j?.v > APP_VERSION) setStale(true); })
+        .then((j) => { if (j?.v > APP_VERSION) { setStale(true); void pwa.check(); } })
         .catch(() => {});
     };
     check();
@@ -95,14 +124,8 @@ function UpdateBar() {
     const timer = window.setInterval(check, 120000);
     return () => { document.removeEventListener("visibilitychange", check); window.clearInterval(timer); };
   }, []);
-  if (!stale) return null;
-  const update = async () => {
-    try {
-      if (window.caches) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
-      await Promise.all(((await navigator.serviceWorker?.getRegistrations()) || []).map((r) => r.unregister()));
-    } finally { location.reload(); }
-  };
-  return <div class="updatebar"><span>New version available</span><button class="btn" onClick={() => void update()}>Update</button></div>;
+  if (!(stale || waiting) || resting) return null;
+  return <div class="updatebar" role="status"><span>New version available</span><button class="btn" onClick={() => pwa.apply()}>Update</button></div>;
 }
 
 /* cards ease in: the ones on screen on arrival, the rest as they scroll into view */
@@ -136,6 +159,7 @@ export function App() {
       <Header />
       <main key={current}><View /></main>
       <RestTimer />
+      <KeepAwake />
       <Dock />
       {Open && <Open key={open!.id} {...open!.props} />}
       {pr && <div class="prflash brackets" role="status">{pr}</div>}

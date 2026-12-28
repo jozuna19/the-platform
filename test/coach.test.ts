@@ -171,12 +171,19 @@ describe("recipe macro calculation", () => {
   test("only the newest request may write its result", async () => {
     const latest = createLatest();
     const results: string[] = [];
-    const run = async (label: string, ms: number) => {
+    const replies: Record<string, () => void> = {};
+    /* each request finishes when the test says so, not after a timer, so the order is exact on any machine */
+    const run = async (label: string) => {
       const token = latest.start();
-      await new Promise((r) => setTimeout(r, ms));
+      await new Promise<void>((r) => { replies[label] = r; });
       if (latest.isCurrent(token)) results.push(label);
     };
-    await Promise.all([run("slow first", 20), run("fast second", 1)]);
+    const first = run("slow first");
+    const second = run("fast second");
+    replies["fast second"]();
+    await second;
+    replies["slow first"](); // the stale reply lands last
+    await first;
     expect(results).toEqual(["fast second"]);
   });
   test("an edit cancels a calculation in flight", async () => {
