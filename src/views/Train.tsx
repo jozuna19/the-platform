@@ -1,5 +1,5 @@
 import { useRef, useState } from "preact/hooks";
-import { goTab, openSheet, showFlash, startRest, toast, today, useStore, viewing } from "../data/app";
+import { goTab, openSheet, showFlash, toast, today, useStore, viewing } from "../data/app";
 import { mondayOf, niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
@@ -8,6 +8,7 @@ import {
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
   addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
+import { isBarbellLift, plateLoad } from "../domain/plates";
 import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
@@ -68,7 +69,6 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
     setDraft({});
     setLocked(Date.now());
     try { navigator.vibrate?.(30); } catch { /* unsupported */ }
-    if (day === today.get()) startRest();
     if (pr) showFlash("PR · " + ex.name + " " + wt + " lb");
   };
 
@@ -129,6 +129,7 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
         <div class="logger">
           <Stepper label="weight" unit="lb" value={wt} step={wt && wt < 50 ? 2.5 : 5} onChange={(v) => setDraft((d) => ({ ...d, wt: v }))} />
           <Stepper label={unit} value={reps} step={scheme.timed ? 5 : 1} onChange={(v) => setDraft((d) => ({ ...d, reps: v }))} />
+          {isBarbellLift(ex.name, ex.scheme) && <PlateLine wt={wt} />}
           <button class="btn log-set" onClick={log}><Icon name="check" size={18} stroke={2.6} />LOG SET</button>
         </div>
       )}
@@ -145,9 +146,18 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
     const now = Date.now();
     if (now - lastTap.current < DOUBLE_TAP_MS) return;
     lastTap.current = now;
-    if (logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now).ignored) return;
-    if (day === today.get()) startRest();
+    logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now);
   }
+}
+
+/* the plates for the weight in the logger, per side of a 45 lb bar; redrawn as the weight changes */
+export function PlateLine({ wt }: { wt: number }) {
+  const load = plateLoad(wt);
+  return (
+    <p class="plates mono" aria-live="polite" data-ok={load.ok || undefined}>
+      {load.ok ? <><b>{load.text}</b>{!load.empty && " · 45 lb bar"}</> : load.text}
+    </p>
+  );
 }
 
 /* Weekly working sets for John's priority muscles (Mon–Sun of the viewed day) against their ranges. */

@@ -90,7 +90,7 @@ export function parseScheme(scheme = "") {
   return m ? { sets: +m[1], reps: +m[2], hi: m[3] ? +m[3] : undefined, timed: !!m[4] } : { sets: schemeTarget(scheme), reps: 10, hi: undefined, timed: false };
 }
 
-const ALIASES: Record<string, string> = { squat: "back squat", planks: "plank", "leg extensions": "leg extension" };
+const ALIASES: Record<string, string> = { squat: "back squat", planks: "plank", "leg extensions": "leg extension", "bench press": "bench", "barbell bench press": "bench" };
 export const liftKey = (name: string) => { const n = name.trim().toLowerCase(); return ALIASES[n] || n; };
 
 /* the kind he chose (or, for old logs, the legacy weekday label) */
@@ -171,20 +171,23 @@ export function lastSets(db: Doc, name: string, before: string): { d: string; se
 }
 
 export interface Prefill { wt: number; reps: number; source: "today" | "last" | "program" | "estimate" | "none" }
-/* Target for set i (0-based): today's own adjustment carries forward, else the same set last time, else the program. */
+/* a set that counts toward pre-filling: at least one rep, at a readable, non-negative weight */
+const isWorking = (x: Lift) => x.reps > 0 && typeof x.wt === "number" && isFinite(x.wt) && x.wt >= 0;
+/* What the logger (and set row i, 0-based) starts at, so logging the next set is one tap:
+ * 1. today's most recent working set of this exercise (whichever device or form logged it: the logger
+ *    always reads the current document, so a set that arrives in a sync counts straight away),
+ * 2. else the same set of the most recent earlier session (its last set when today runs longer),
+ * 3. else the program's starting load (an estimate when marked est), at the scheme's reps,
+ * 4. else nothing known: 0 lb at the scheme's reps.
+ * Names match through liftKey, so an exercise added mid-session as "Squat" picks up "Back Squat" history. */
 export function prefill(db: Doc, ex: Exercise, k: string, i: number): Prefill {
   const scheme = parseScheme(ex.scheme);
-  const last = lastSets(db, ex.name, k);
-  const lastAt = (n: number) => last?.sets[Math.min(n, last.sets.length - 1)];
-  const today = setsOn(db, ex.name, k);
+  const today = setsOn(db, ex.name, k).filter(isWorking);
   const prev = today[today.length - 1];
-  if (prev) {
-    const planned = lastAt(today.length - 1);
-    const followsPlan = planned && planned.wt === prev.wt && planned.reps === prev.reps;
-    const next = followsPlan ? lastAt(i)! : prev;
-    return { wt: next.wt, reps: next.reps, source: followsPlan ? "last" : "today" };
-  }
-  const before = lastAt(i);
+  if (prev) return { wt: prev.wt, reps: prev.reps, source: "today" };
+  const last = lastSets(db, ex.name, k);
+  const earlier = last ? last.sets.filter(isWorking) : [];
+  const before = earlier[Math.min(Math.max(0, i), earlier.length - 1)];
   if (before) return { wt: before.wt, reps: before.reps, source: "last" };
   const item = Object.values(PROGRAM).flat().find((x) => x && liftKey(x.name) === liftKey(ex.name));
   if (item) return { wt: item.wt, reps: scheme.reps, source: item.est ? "estimate" : "program" };
@@ -462,10 +465,16 @@ export function fmtSession(sets: Lift[]): string {
   const same = sets.every((x) => x.wt === sets[0].wt);
   return same ? load(sets[0].wt) + " × " + sets.map((x) => x.reps).join(", ") : sets.map((x) => (x.wt ? x.wt : "BW") + "×" + x.reps).join(" · ");
 }
+/* The sets prescribed for an exercise in this session: the card's target (which also counts sets added
+ * on top), else the scheme's set count. */
+export const prescribedSets = (ex: { scheme?: string; target?: number }): number =>
+  typeof ex.target === "number" && isFinite(ex.target) && ex.target > 0 ? ex.target : parseScheme(ex.scheme).sets;
 /* The progression call for an exercise on day k: the viewed day's own sets if any are logged, else the
  * most recent earlier session. Uses the scheme's rep range; a single number is both bottom and top.
+ * Today's session is only called ready once every prescribed set is in: until then a set below the range
+ * still says hold, and otherwise the cue says to keep going (never "Ready to progress" after 1–2 sets).
  * Timed work gets no cue; with no history the cue only says to log a session. */
-export function progressionCue(db: Doc, ex: { name: string; scheme?: string }, k: string): Cue | null {
+export function progressionCue(db: Doc, ex: { name: string; scheme?: string; target?: number }, k: string): Cue | null {
   const m = (ex.scheme || "").match(SCHEME_RE);
   if (!m || m[4]) return null; // no rep scheme, or a timed one (planks, seconds)
   const lo = +m[2], hi = m[3] ? Math.max(+m[3], lo) : lo;
@@ -479,6 +488,10 @@ export function progressionCue(db: Doc, ex: { name: string; scheme?: string }, k
   const { sets, label } = judged;
   const detail = label + ": " + fmtSession(sets);
   if (sets.some((x) => x.reps < lo)) return { kind: "hold", text: "Hold weight — lock in target reps", detail };
+  if (label === "Today") {
+    const target = prescribedSets(ex);
+    if (sets.length < target) return { kind: "build", text: "Keep going — " + sets.length + " of " + target + " sets logged", detail };
+  }
   const sameWeight = sets.every((x) => x.wt === sets[0].wt);
   if (sets.every((x) => x.reps >= hi) && sameWeight) {
     if (!sets[0].wt) return { kind: "progress", text: "Ready to progress: add reps", detail };

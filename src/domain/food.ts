@@ -60,11 +60,14 @@ export const cleanTargets = (t: Targets): Targets =>
  * the day's list since it was drawn. */
 export function moveFood(store: Store, k: string, item: Food, meal: MealSlot): boolean {
   const list = store.db.food[k] || [];
-  let i = list.findIndex((x) => Sync.same(x, item));
-  if (i < 0) i = list.findIndex((x) => (x.ts || 0) === (item.ts || 0) && x.name === item.name && (x.amt || "") === (item.amt || "") && x.cal === item.cal);
+  const i = findFood(list, item);
   if (i < 0) return false;
   if (list[i].meal === meal) return true;
-  store.update((db) => { db.food[k][i] = { ...db.food[k][i], meal }; });
+  store.update((db) => {
+    const rec: Food = { ...db.food[k][i], meal };
+    if (rec.id) rec.rev = Sync.stamp(db); // an id-bearing entry merges whole: the later edit wins (meal isn't in the legacy key)
+    db.food[k][i] = rec;
+  });
   return true;
 }
 
@@ -92,18 +95,27 @@ export interface GapPick { staple: Staple; protein: number; cal: number; fits: b
 const proteinStaples = () => STAPLES.filter((s) => s.per.p / s.per.cal >= 0.12);
 /* A mild overshoot (a few bites) is fine when a better fit is also offered; a big one is not. */
 const MILD_OVER = 150;
+/* the fewest picks offered whenever there is a gap (when at least that many protein staples exist) */
+const MIN_PICKS = 2;
 /* Two or three one-tap staples that close the gap, mindful of the calories left.
- * Fitting options come first, densest protein first. When nothing fits (already over), the smallest
- * calorie options are offered and labelled with their cost. */
+ * Fitting options come first, densest protein first, then mild overshoots. There are always at least two
+ * picks: when fewer fit, the lowest-calorie options that don't fit fill in, each labelled with its cost
+ * (`over`, the kcal past what is left). When nothing fits (already over), the smallest options are offered. */
 export function suggestProtein(left: number, calLeft: number, max = 3): GapPick[] {
   if (!(left > 0)) return [];
   const pick = (s: Staple): GapPick => ({ staple: s, protein: s.per.p, cal: s.per.cal, fits: s.per.cal <= calLeft, over: Math.max(0, s.per.cal - Math.max(0, calLeft)) });
   const all = proteinStaples().map(pick);
+  const cheapest = (a: GapPick, b: GapPick) => a.cal - b.cal || b.protein - a.protein;
   const fitting = all.filter((x) => x.fits).sort((a, b) => b.protein / b.cal - a.protein / a.cal || a.cal - b.cal);
-  if (!fitting.length) return all.sort((a, b) => a.cal - b.cal || b.protein - a.protein).slice(0, max);
-  const near = all.filter((x) => !x.fits && x.cal - calLeft <= MILD_OVER).sort((a, b) => a.cal - b.cal);
-  return fitting.concat(near).slice(0, max);
+  const over = all.filter((x) => !x.fits).sort(cheapest);
+  if (!fitting.length) return over.slice(0, Math.max(MIN_PICKS, max));
+  const near = over.filter((x) => x.cal - calLeft <= MILD_OVER);
+  const out = fitting.concat(near).slice(0, Math.max(MIN_PICKS, max));
+  for (const x of over) if (out.length < MIN_PICKS && !out.includes(x)) out.push(x);
+  return out;
 }
+/* what a pick that doesn't fit the calories left costs, in plain words ("" when it fits) */
+export const gapCost = (x: { fits: boolean; over: number }) => (x.fits ? "" : "+" + Math.round(x.over) + " kcal over");
 /* the protein-gap card's numbers for one day, or null once protein is at or above the floor */
 export function proteinGap(db: Doc, k: string, calLeft: number) {
   const floor = proteinFloor(db), eaten = totals(foodOn(db, k)).p;
@@ -115,6 +127,12 @@ export function proteinGap(db: Doc, k: string, calLeft: number) {
 export const mealForHour = (h: number): MealSlot => (h < 11 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack");
 export const mealOf = (x: Food): MealSlot => x.meal || mealForHour((x.ts ? new Date(x.ts) : new Date()).getHours());
 
+/* A new food entry's id: stable across edits, unique across devices. */
+export const newFoodId = () => "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+/* Every way of logging food comes through here (staples, quick add, AI, recents, saved meals, recipes,
+ * copy yesterday, protein-gap picks, the coach), so every new entry gets its own id. An id on an input
+ * (a copied or saved entry) is never reused: a copy is a new entry. */
 export function addFoods(store: Store, k: string, items: Omit<Food, "ts">[], src: string) {
   store.update((db) => {
     const list = (db.food[k] ||= []);
@@ -122,6 +140,7 @@ export function addFoods(store: Store, k: string, items: Omit<Food, "ts">[], src
     items.forEach((x, i) => list.push({
       name: x.name, amt: x.amt || "", cal: +x.cal || 0, protein: +x.protein || 0, carbs: +(x.carbs ?? 0) || 0,
       fat: +(x.fat ?? 0) || 0, fiber: +(x.fiber ?? 0) || 0, meal: x.meal || mealForHour(new Date(now).getHours()), src, ts: now + i,
+      id: newFoodId(),
     }));
   });
 }
@@ -194,14 +213,21 @@ export function applyFoodEdit(item: Food, input: FoodEditInput): { ok: true; foo
   return { ok: true, food: { ...item, name, meal: input.meal, cal: values.cal, protein: values.protein, carbs: values.carbs, fat: values.fat, fiber: values.fiber } };
 }
 
-/* finds a logged food by value: a sync may have replaced the day's list since it was drawn */
+/* finds a logged food: by id when it has one (another device may have edited it since it was drawn),
+ * else by value, since a sync may have replaced the day's list */
 function findFood(list: Food[], item: Food): number {
+  if (item.id) return list.findIndex((x) => x.id === item.id);
   const i = list.findIndex((x) => Sync.same(x, item));
   return i >= 0 ? i : list.findIndex((x) => (x.ts || 0) === (item.ts || 0) && x.name === item.name && (x.amt || "") === (item.amt || "") && x.cal === item.cal);
 }
-/* Saves an edited entry in place, keeping its timestamp. The sync key is [ts, name, amt, cal], so when an
- * edit changes it the old record gets a tombstone and the new one a later rev: other devices drop the old
- * copy instead of keeping both, and the edit survives even if it lands back on an earlier key. */
+/* Saves an edited entry in place, keeping its timestamp and id.
+ * An entry with an id keeps its sync key through any edit; the edit stamps rev, so where two devices
+ * edited it differently the later edit wins and it stays one entry. When the edit changes its
+ * [ts, name, amt, cal], that key also gets a tombstone, for a device still on an older build that keys by it.
+ * A legacy entry (no id) is keyed by [ts, name, amt, cal]. When an edit changes that, the entry takes an id
+ * derived from its old key (two devices editing it derive the same one), the old key gets a tombstone and
+ * the entry a later rev: other devices drop the old copy instead of keeping both. An edit that leaves the
+ * key alone keeps the entry legacy, merged field by field as before. */
 export function editFood(store: Store, k: string, item: Food, next: Food): boolean {
   const path = "food." + k;
   const list = store.db.food[k] || [];
@@ -212,7 +238,14 @@ export function editFood(store: Store, k: string, item: Food, next: Food): boole
     const old = day[i];
     const rec: Food = { ...old, ...next, ts: old.ts };
     if (old.ts === undefined) delete rec.ts;
-    if (Sync.keyOf(path, old) !== Sync.keyOf(path, rec)) {
+    if (old.id) rec.id = old.id;
+    else delete rec.id;
+    if (Sync.same(old, rec)) return; // nothing changed: no newer rev to beat a real edit elsewhere
+    if (rec.id) {
+      const retired = Sync.retireLegacyKey(db, path, day, i, rec); // an older build on another device drops its version
+      rec.rev = Sync.stamp(db) + (retired ? 1 : 0);
+    } else if (Sync.keyOf(path, old) !== Sync.keyOf(path, rec)) {
+      rec.id = Sync.foodId(day, i);
       Sync.forget(db, path, day, i);
       rec.rev = Sync.stamp(db) + 1;
     }

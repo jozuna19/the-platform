@@ -24,7 +24,6 @@
   --sans: "Satoshi", -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --dock-h: 64px;
-  --rest-h: 60px;
   --r: 18px;
   --r-s: 12px;
 }
@@ -55,7 +54,6 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { background: var(--bg); -webkit-text-size-adjust: 100%; scroll-padding-bottom: calc(var(--dock-h) + 24px + env(safe-area-inset-bottom)); }
-:root[data-rest] { scroll-padding-bottom: calc(var(--dock-h) + var(--rest-h) + 36px + env(safe-area-inset-bottom)); }
 html.locked, html.locked body { overflow: hidden; }
 body {
   margin: 0;
@@ -69,8 +67,6 @@ body {
   background-attachment: fixed;
 }
 #app { max-width: 1120px; margin: 0 auto; padding: 0 14px calc(108px + env(safe-area-inset-bottom)); }
-/* the floating rest timer sits above the dock; give the page room so the last cards can scroll clear of it */
-:root[data-rest] #app { padding-bottom: calc(108px + var(--rest-h) + 16px + env(safe-area-inset-bottom)); }
 h1, h2, h3, h4, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; touch-action: manipulation; }
@@ -403,6 +399,9 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .set[data-state="edit"] { color: var(--text); background: var(--fill); }
 .set[data-state="edit"] input { width: 76px; min-height: 44px; padding: 4px 8px; font-size: 16px; }
 .logger { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+/* barbell plates per side, under the weight; updates as the weight changes */
+.plates { grid-column: 1 / -1; margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.plates b { color: var(--text); font-weight: 700; }
 .log-set { grid-column: 1 / -1; min-height: 52px; font-size: 15px; letter-spacing: 0.12em; background: var(--ember); color: var(--on-ember); }
 .exercise footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .exercise footer:empty { display: none; }
@@ -439,6 +438,20 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .race[data-next] { border-color: var(--cyan); }
 .race[data-goal] { border-color: var(--ember); }
 .planprog { display: flex; flex-direction: column; gap: 6px; padding: 0 4px; }
+/* Publix Atlanta Marathon: countdown and build snapshot. Three narrow columns that fit a 375px phone. */
+.mara-count { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.mara-count .bignum { flex: none; color: var(--ember); }
+.mara-count > div { min-width: 0; }
+.mara-count b { display: block; font-size: 14px; }
+.mara-count small { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.mara-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mara-stats > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px; border-radius: var(--r-s); background: var(--fill); }
+.mara-stats .eyebrow { font-size: 11px; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+.mara-stats b { font-size: 15px; white-space: nowrap; }
+.mara-stats small { font-size: 11.5px; overflow-wrap: anywhere; }
+.mara-hills { margin: 0; overflow-wrap: anywhere; }
+.mara-hills b[data-tone="ok"] { color: var(--emerald); }
+.mara-hills b[data-tone="low"] { color: var(--warn); }
 .steps { margin: 0; padding-left: 20px; font-size: 13px; }
 .steps li { padding: 2px 0; }
 .howto summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--cyan); font-size: 13px; font-weight: 700; }
@@ -596,16 +609,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   box-shadow: 0 0 50px -12px var(--ember); animation: pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1); pointer-events: none;
 }
 @keyframes pop { from { transform: translate(-50%, -50%) scale(0.8); opacity: 0; } }
-/* floats just above the dock and the home indicator */
-.rest {
-  position: fixed; z-index: 30; left: 50%; transform: translateX(-50%); bottom: calc(10px + var(--dock-h) + 10px + env(safe-area-inset-bottom));
-  width: min(440px, calc(100% - 20px)); min-height: var(--rest-h); display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; overflow: hidden;
-  border-radius: 18px; background: var(--glass-strong); border: 1px solid var(--line-2); box-shadow: var(--shadow);
-}
-.rest-fill { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: var(--cyan); transform-origin: left; transition: transform 0.3s linear; }
-.rest b { flex: 1; font-size: 24px; }
-.rest button { min-height: 44px; min-width: 48px; padding: 0 10px; border-radius: 11px; background: var(--fill); font-size: 13px; font-weight: 700; }
-.rest[data-done] { border-color: var(--emerald); color: var(--emerald); }
 /* clear of the notch / Dynamic Island when the status bar is translucent */
 .updatebar { position: sticky; z-index: 25; top: calc(8px + env(safe-area-inset-top)); display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: calc(8px + env(safe-area-inset-top)); padding: 8px 8px 8px 14px; border-radius: var(--r-s); background: var(--glass-strong); border: 1px solid var(--cyan); }
 
