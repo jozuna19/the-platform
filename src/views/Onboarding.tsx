@@ -5,6 +5,7 @@ import { niceDate } from "../domain/dates";
 import {
   DIST_M, distMi, goalLabel, hms, paceZones, parseRaceTime, predictSec, raceTimeHint, rebuildRunPlan, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
 } from "../domain/run";
+import { SPLIT, SPLIT_RUN_DAYS, splitRunSchedule } from "../domain/training";
 import { Segmented, Sheet, Stepper } from "../ui/kit";
 
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -25,9 +26,8 @@ export function Onboarding() {
       refMode: (p?.ref?.manual ? "manual" : seed.best ? "strava" : "manual") as "strava" | "manual",
       refDist: p?.ref?.dist || "5K",
       refTime: p?.ref?.manual ? hms(p.ref.sec) : "30:00",
-      days: (p?.days || [3, 5, 6]).slice(),
-      longDay: p?.longDay ?? 6,
-      qualityDay: p?.qualityDay ?? 3,
+      // run days are the weekly split's (Wed tempo, Fri easy, Sat long), not a choice
+      ...splitRunSchedule(),
       weeklyMi: p?.weeklyMi || seed.weeklyMi,
       longMi: p?.longMi || seed.longMi,
       push: !!p?.push,
@@ -51,19 +51,13 @@ export function Onboarding() {
   // "4:30" for a marathon is 4 h 30 min, not 4 min 30 s
   const goalSec = f.goalMode === "time" ? parseRaceTime(f.goalTime, goalMi) : null;
 
-  const toggleDay = (d: number) => {
-    const days = f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d];
-    patch({ days, longDay: days.includes(f.longDay) ? f.longDay : days[days.length - 1], qualityDay: days.includes(f.qualityDay) ? f.qualityDay : days[0] });
-  };
-
   const next = () => {
     if (step === 0 && !f.goalRace) return toast("Pick a race");
     if (step === 1 && f.goalMode === "time" && !goalSec) return toast("Enter a goal time like " + raceTimeHint(goalMi));
     if (step === 2 && !ref) return toast("Enter a time like " + raceTimeHint((DIST_M[f.refDist] || 5000) / 1609.34));
-    if (step === 3 && f.days.length < 2) return toast("Pick at least 2 days");
     if (step < TOTAL - 1) return setStep(step + 1);
     store.db.runProfile = {
-      goalRace: f.goalRace, goalSec, ref: ref!, days: f.days.slice(), longDay: f.longDay, qualityDay: f.qualityDay,
+      goalRace: f.goalRace, goalSec, ref: ref!, ...splitRunSchedule(),
       weeklyMi: f.weeklyMi, longMi: f.longMi, push: f.push, created: day,
     };
     const count = rebuildRunPlan(store, day);
@@ -121,17 +115,12 @@ export function Onboarding() {
       )}
       {step === 3 && (
         <>
-          <h4>Which days can you run?</h4>
-          <p class="muted small">Your week has Wed tempo, Fri easy and Sat long. Monday is leg day.</p>
-          <div class="chips">{[1, 2, 3, 4, 5, 6, 0].map((d) => <button key={d} class="chip" aria-pressed={f.days.includes(d)} onClick={() => toggleDay(d)}>{DOW[d]}</button>)}</div>
+          <h4>Your run days</h4>
+          <p class="muted small">Runs follow your weekly split, so a run never lands on a lifting or rest day.</p>
+          <div class="chips">{[1, 2, 3, 4, 5, 6, 0].map((d) => <span key={d} class="chip" aria-pressed={f.days.includes(d)}>{DOW[d]} · {SPLIT[d].label}</span>)}</div>
           <div class="row gap">
-            {([["Long run", "longDay"], ["Workout day", "qualityDay"]] as const).map(([label, key]) => (
-              <label key={key} class="field">
-                <span class="eyebrow">{label}</span>
-                <select value={f[key]} onChange={(e) => patch({ [key]: +(e.target as HTMLSelectElement).value })}>
-                  {f.days.map((d) => <option key={d} value={d}>{DOW[d]}</option>)}
-                </select>
-              </label>
+            {SPLIT_RUN_DAYS.map(({ dow, type }) => (
+              <div key={dow} class="field"><span class="eyebrow">{DOW[dow]}</span><b>{type === "long" ? "Long run" : type === "tempo" ? "Workout (tempo)" : "Easy run"}</b></div>
             ))}
           </div>
         </>

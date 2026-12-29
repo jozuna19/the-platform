@@ -1,4 +1,6 @@
 import { Sync } from "./sync";
+import { todayKey } from "../domain/dates";
+import { migrateRunPlanToSplit } from "../domain/run";
 import type { Doc, Health, Strava } from "./types";
 
 export const KEY = "platform.v2";
@@ -51,6 +53,10 @@ export function createStore(env: StoreEnv) {
   const { storage } = env;
   let db: Doc = Sync.normalize(parse(storage.getItem(KEY)));
   let base: { url: string; doc: Doc } | null = parse(storage.getItem(BASEKEY));
+  /* the generated run plan follows the weekly split; a plan built from older run-day picks is rebuilt.
+   * Done before boot is taken, so the merge never reads the migration as an edit of his. */
+  const migratedOnLoad = migrateRunPlanToSplit(db, todayKey());
+  if (migratedOnLoad && db.meta.updated > 0) db.meta.updated = Sync.stamp(db);
   let boot: Doc = clone(db);
   let cfg: Config = parse(storage.getItem(CFGKEY)) || {};
   let synced = false;
@@ -78,6 +84,7 @@ export function createStore(env: StoreEnv) {
   }
   const root = () => (cfg.url || "").replace(/\/$/, "");
   const connected = () => !!(cfg.url && cfg.tok);
+  if (migratedOnLoad) localSave(); // after connected: localSave reads it when storage fails
   const auth = () => ({ Authorization: "Bearer " + cfg.tok });
 
   function setStorageError(next: string | null) {
@@ -132,6 +139,7 @@ export function createStore(env: StoreEnv) {
   }
 
   function adopt(doc: Doc) {
+    if (migrateRunPlanToSplit(doc, todayKey())) doc.meta.updated = Sync.stamp(doc);
     const meta = db.meta.updated;
     db.meta.updated = doc.meta.updated;
     if (Sync.same(clone(db), doc)) {
@@ -341,6 +349,7 @@ export function createStore(env: StoreEnv) {
         const file = parse(text);
         if (!Sync.isBackup(file)) return false;
         db = Sync.importBackup(db, file);
+        migrateRunPlanToSplit(db, todayKey());
       } catch (e) {
         env.onError?.(e);
         return false; // a malformed file must never break the document that is here

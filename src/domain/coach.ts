@@ -3,10 +3,11 @@
 import type { ChatMessage, DayKind, Doc, Food, Race, RunType } from "../data/types";
 import type { Store } from "../data/store";
 import { addDays, dowOf, gapDays } from "./dates";
-import { DAY_KINDS, isDayDone, chosenKind, plannedKind, sessionFor } from "./training";
+import { DAY_KINDS, isDayDone, chosenKind, plannedKind, sessionFor, SPLIT_RUN_DAYS, splitRunSchedule } from "./training";
 import { addFoods, burnedOn, dayType, foodOn, foodStreak, targetsFor, totals } from "./food";
 import { GOAL_RANGE, START_WEIGHT, weighIns } from "./body";
 import * as run from "./run";
+import { buildWeekText } from "./marathon";
 
 /* Part of the today card's cache key. Bump with the Worker's PROMPT_VERSION (worker/src/prompts.js) so
  * cards written from an older profile regenerate. */
@@ -56,7 +57,7 @@ export function setFeel(store: Store, k: string, mood: string | null, tags: stri
 
 function weekOfPlan(db: Doc, today: string) {
   const wk = run.planWeek(db, today), span = run.planSpan(db);
-  return wk >= 1 && wk <= span.weeks ? wk + " of " + span.weeks + " (" + run.planPhase(db, wk) + ")" : wk < 1 ? "plan starts " + span.start : "plan complete";
+  return wk >= 1 && wk <= span.weeks ? (buildWeekText(today) || wk + " of " + span.weeks) + " (" + run.planPhase(db, wk) + ")" : wk < 1 ? "plan starts " + span.start : "plan complete";
 }
 function thisWeek(store: Store, today: string) {
   const monday = addDays(today, -((dowOf(today) + 6) % 7));
@@ -141,7 +142,7 @@ export function chatContext(store: Store, today: string) {
       stravaConnected: strava.connected,
       goalRace: goal ? goal.name + " " + goal.d + " (in " + gapDays(today, goal.d) + " days)" : "no upcoming race",
       planWeek: weekOfPlan(db, today),
-      planShape: prof ? prof.days.map((d) => DOW_SHORT[d] + (d === prof.longDay ? " long" : d === prof.qualityDay ? " quality" : " easy")).join(", ") : "Wed tempo, Fri easy, Sat long",
+      planShape: SPLIT_RUN_DAYS.map((x) => DOW_SHORT[x.dow] + " " + (x.type === "tempo" ? "quality" : x.type)).join(", "),
       thisWeek: thisWeek(store, today).map((x) => x.k + " " + run.planLabel(x.p!) + (x.done ? " (done " + x.done.mi + " mi)" : "")),
       todayPlanned: p ? run.planLabel(p) + (p.note ? " (" + p.note + ")" : "") : null,
       todayDone: done ? done.runs.map((a) => a.mi + " mi @ " + run.fmtPace(a.paceSec) + (a.hr ? " HR " + a.hr : "")) : null,
@@ -153,7 +154,7 @@ export function chatContext(store: Store, today: string) {
       fullPlan: run.allPlan(db).filter((q) => q.d >= today).map((q) => q.d + " " + q.type + " " + q.mi + "mi" + (q.note ? " (" + q.note + ")" : "") + (q.edited ? " [edited]" : "")),
       readiness: ready.level === "none" ? "no recovery data yet" : { score: ready.score, level: ready.level, reasons: ready.reasons },
       shoes: run.shoesOf(db).filter((s) => !s.retired).map((s) => s.name + ": " + Math.round(miles[s.id] || 0) + "/" + s.limit + " mi" + (run.defaultShoeId(db) === s.id ? " (default)" : "")),
-      coachProfile: prof ? { goalRace: prof.goalRace, goalTime: prof.goalSec ? run.hms(prof.goalSec) : "absolute best", runDays: prof.days.map((d) => DOW_SHORT[d]), longDay: DOW_SHORT[prof.longDay], workoutDay: DOW_SHORT[prof.qualityDay], build: prof.push ? "push" : "steady" } : "not onboarded yet (tell him to tap Build my plan on the Run tab)",
+      coachProfile: prof ? { goalRace: prof.goalRace, goalTime: prof.goalSec ? run.hms(prof.goalSec) : "absolute best", runDays: SPLIT_RUN_DAYS.map((x) => DOW_SHORT[x.dow]), longDay: DOW_SHORT[splitRunSchedule().longDay], workoutDay: DOW_SHORT[splitRunSchedule().qualityDay], runDaysNote: "Run days follow the weekly split (Mon Lower, Tue Push, Wed Tempo run, Thu Pull, Fri Easy run, Sat Long run, Sun Rest) and can't be changed separately.", build: prof.push ? "push" : "steady" } : "not onboarded yet (tell him to tap Build my plan on the Run tab)",
       fitness: fit ? { basedOn: fit.label, predicted: { "5K": run.hms(run.predictSec(fit.vdot, 5000)), "10mi": run.hms(run.predictSec(fit.vdot, 16093.4)), half: run.hms(run.predictSec(fit.vdot, 21097.5)), marathon: run.hms(run.predictSec(fit.vdot, 42195)) }, paces: { easy: run.zoneTxt("E", zones), threshold: run.zoneTxt("T", zones), interval: run.zoneTxt("I", zones), halfPace: run.zoneTxt(prof?.goalSec ? "G" : "HM", zones) } } : null,
       todayWorkoutSteps: p?.steps ? p.steps.map((s) => run.stepTxt(s, zones)) : null,
       editing: "You CAN change single runs with edit_plan (add/move/resize/remove by date), races with edit_race, and regenerate the whole plan with rebuild_plan (new goal time, run days, long/workout day, weekly miles, a new race result). Do it when he asks, confirm what changed.",
@@ -213,23 +214,30 @@ export function applyAction(store: Store, today: string, a: CoachAction): string
     }
     case "rebuild_plan": {
       const P = store.db.runProfile;
+      let daysRefused = false;
       if (!P) return "Tap Build my plan on the Run tab first, then I can rebuild it.";
-      const dn = (x: unknown) => DOW_INDEX[String(x).slice(0, 3).toLowerCase()];
       const goalSec = input.goalTime && input.goalTime !== "best" ? run.parseRaceTime(String(input.goalTime), run.distMi(run.goalRace(store.db, today, P.goalRace)?.dist || "26.2 mi")) : null;
       if (input.goalTime === "best") P.goalSec = null;
       else if (goalSec) P.goalSec = goalSec;
-      if (input.runDays?.length) { const days = input.runDays.map(dn).filter((x: number | undefined) => x != null); if (days.length >= 2) P.days = days; }
-      if (input.longDay && dn(input.longDay) != null) P.longDay = dn(input.longDay);
-      if (input.workoutDay && dn(input.workoutDay) != null) P.qualityDay = dn(input.workoutDay);
-      if (!P.days.includes(P.longDay)) P.longDay = P.days[P.days.length - 1];
-      if (!P.days.includes(P.qualityDay)) P.qualityDay = P.days[0];
+      // run days, long day and workout day come from the weekly split; requests to change them are not applied
+      const dn = (x: unknown) => DOW_INDEX[String(x).slice(0, 3).toLowerCase()];
+      const asked = [
+        ...(Array.isArray(input.runDays) ? input.runDays : []), input.longDay, input.workoutDay,
+      ].map(dn).filter((x: number | undefined) => x != null) as number[];
+      const splitDays = splitRunSchedule().days;
+      daysRefused = asked.some((d) => !splitDays.includes(d))
+        || (Array.isArray(input.runDays) && input.runDays.length > 0 && splitDays.some((d) => !input.runDays.map(dn).includes(d)))
+        || (!!input.longDay && dn(input.longDay) !== splitRunSchedule().longDay)
+        || (!!input.workoutDay && dn(input.workoutDay) !== splitRunSchedule().qualityDay);
+      run.alignProfileToSplit(store.db);
       if (input.weeklyMi) P.weeklyMi = +input.weeklyMi;
       if (input.longMi) P.longMi = +input.longMi;
       if (input.push != null) P.push = !!input.push;
       const sec = input.resultTime && run.DIST_M[input.resultDist] ? run.parseRaceTime(String(input.resultTime), run.DIST_M[input.resultDist] / 1609.34) : null;
       if (run.DIST_M[input.resultDist] && sec) P.ref = { m: run.DIST_M[input.resultDist], sec, label: input.resultDist + " in " + input.resultTime, dist: input.resultDist, manual: true, date: today };
       run.rebuildRunPlan(store, today);
-      return "Plan rebuilt · " + (store.db.genPlan || []).filter((q) => q.d >= today).length + " runs to go";
+      return "Plan rebuilt · " + (store.db.genPlan || []).filter((q) => q.d >= today).length + " runs to go"
+        + (daysRefused ? " · run days stay on the weekly split: Wed tempo, Fri easy, Sat long" : "");
     }
     case "edit_race": {
       if (!input.name) return null;

@@ -1,6 +1,6 @@
 import { openSheet, today, useStore, viewing } from "../data/app";
 import { addDays, dowOf, mondayOf, niceDate } from "../domain/dates";
-import { planDone, planFor, planShort } from "../domain/run";
+import { planDone, planFor, planShort, splitRun } from "../domain/run";
 import { chosenKind, DAY_KINDS, isDayDone, SPLIT } from "../domain/training";
 import { useAtom } from "./atom";
 import { Icon } from "./icons";
@@ -23,9 +23,13 @@ export function WeekStrip() {
       <nav class="week-days" aria-label="Week">
         {Array.from({ length: 7 }, (_, i) => {
           const k = addDays(monday, i), kind = chosenKind(store.db, k), split = SPLIT[dowOf(k)], plan = planFor(store.db, k);
-          const label = kind ? DAY_KINDS[kind].short : split.run && plan ? planShort(plan).split(" ")[0] : split.label;
-          const done = isDayDone(store.db, k) || (!!plan && !!planDone(store.strava, plan));
-          const tone = kind ? (DAY_KINDS[kind].rest ? "rest" : "lift") : split.run ? "run" : split.kind === "rest" ? "rest" : "lift";
+          /* a run he put on this day by hand, or a race, shows as the run; otherwise the split/chosen day names it */
+          const open = splitRun(store.db, k);
+          const label = plan && (!kind || plan.type === "race") ? planShort(plan).split(" ")[0]
+            : kind ? DAY_KINDS[kind].short : split.run && plan ? planShort(plan).split(" ")[0] : open ? split.label : split.run ? "–" : split.label;
+          const runDone = !!plan && !!planDone(store.strava, plan);
+          const done = kind && !DAY_KINDS[kind].rest ? isDayDone(store.db, k) || runDone : runDone;
+          const tone = plan && (!kind || plan.type === "race") ? "run" : kind ? (DAY_KINDS[kind].rest ? "rest" : "lift") : split.run ? "run" : split.kind === "rest" ? "rest" : "lift";
           return (
             <button key={k} class="day" data-tone={tone} data-done={done || undefined} aria-current={k === now ? "date" : undefined} aria-pressed={k === sel} onClick={() => viewing.set(k)}>
               <span class="day-l">{LETTERS[dowOf(k)]}</span>

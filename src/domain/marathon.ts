@@ -40,6 +40,14 @@ export function buildWindow(today: string, race = MARATHON_DAY): BuildWindow {
   return { start: buildStart, end, buildStart, inBuild: today <= race, started: true, week };
 }
 
+/* "Build week N of 10" for a day inside the Atlanta Marathon build (Dec 28, 2026 to Mar 7, 2027), else null.
+ * The run plan's own week count starts back at the hand-built September weeks, so labels use this instead
+ * whenever the build is on, and the plan and the marathon card name the same week. */
+export function buildWeekText(day: string, race = MARATHON_DAY): string | null {
+  const w = buildWindow(day, race);
+  return w.inBuild && w.week ? "Build week " + w.week + " of " + BUILD_WEEKS : null;
+}
+
 export interface RunEntry { d: string; mi: number; elevFt: number | null; src: "strava" | "manual"; name?: string }
 /* Elevation Strava measured. A treadmill (virtual) run reports none, and a hand-logged run has none. */
 const elevOf = (a: Activity): number | null =>

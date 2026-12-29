@@ -7,7 +7,7 @@ import {
   editShoes, setDefaultShoe, stepTxt, upcomingRaces, watchTxt, weekMiles, ZONE_NAME, zoneTxt, RUN_TYPE, splitRun, type Zones,
 } from "../domain/run";
 import { chosenKind, DAY_KINDS, plannedKind, SPLIT } from "../domain/training";
-import { BUILD_WEEKS, MARATHON_TITLE, marathonSnapshot, HILL_WINDOW_DAYS, RACE_FT_PER_MI, RACE_GAIN_FT, RACE_MI } from "../domain/marathon";
+import { BUILD_WEEKS, MARATHON_TITLE, marathonSnapshot, buildWeekText, HILL_WINDOW_DAYS, RACE_FT_PER_MI, RACE_GAIN_FT, RACE_MI } from "../domain/marathon";
 import type { ManualRun, PlannedRun } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon } from "../ui/icons";
@@ -106,7 +106,7 @@ function PlanProgress({ day }: { day: string }) {
   return (
     <div class="planprog">
       <div class="row between small">
-        <span>{wk < 1 ? "Plan starts " + niceDate(span.start) : wk > span.weeks ? "Plan complete · split days below" : "Week " + wk + " of " + span.weeks + " · " + planPhase(store.db, wk)}</span>
+        <span>{wk < 1 ? "Plan starts " + niceDate(span.start) : wk > span.weeks ? "Plan complete · split days below" : (buildWeekText(day) || "Week " + wk + " of " + span.weeks) + " · " + planPhase(store.db, wk)}</span>
         {goal && <span class="mono muted">{gapDays(day, goal.d)}d to {wk > span.weeks ? "race day" : goalLabel(distMi(goal.dist))}</span>}
       </div>
       <Bar p={(wk - 1) / span.weeks} tone="cyan" />
@@ -328,7 +328,7 @@ function FullPlan({ day }: { day: string }) {
       <p class="small muted"><span class="mono">{done} / {plan.length}</span> done{bonus.length ? " · +" + bonus.length + " bonus" : ""}</p>
       {open && [...weeks].sort((a, b) => a[0] - b[0]).map(([w, list]) => (
         <div key={w} class="planweek" data-current={w === wk || undefined}>
-          <p class="eyebrow">Week {w} · {planPhase(db, w)}</p>
+          <p class="eyebrow">{buildWeekText(addDays(span.start, (w - 1) * 7)) || "Week " + w} · {planPhase(db, w)}</p>
           {list.map(({ d, q, r }) => {
             if (r) return (
               <button key={"b" + r.id} data-done onClick={() => openSheet("run", { id: r.id })}>
