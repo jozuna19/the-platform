@@ -3,7 +3,7 @@
 import type { Activity, Doc, Health, PlanEdit, PlannedRun, Race, RunProfile, RunType, Shoe, Step, Strava } from "../data/types";
 import type { Store } from "../data/store";
 import { addDays, dowOf, gapDays, mondayOf } from "./dates";
-import { chosenKind, SPLIT } from "./training";
+import { chosenKind, isSplitRunDow, SPLIT, splitRunSchedule } from "./training";
 
 /* ---------- pace engine (Daniels VDOT) ---------- */
 export function vdotFrom(meters: number, sec: number) {
@@ -162,17 +162,31 @@ export const RUN_TYPE: Record<RunType, { n: string; pace: string }> = {
   shake: { n: "Shakeout", pace: "very easy" },
 };
 
+/* the generated plan as the split allows it. A generated run (never a race, which has its own date) on a
+ * split lift or rest day is dropped, so a plan built from older run-day picks can't put a run on Push day.
+ * A day he edited by hand (runPlan) is his call and is left alone by planFor. */
+function generatedPlan(db: Doc): PlannedRun[] {
+  return (db.genPlan || []).filter((p) => p.type === "race" || isSplitRunDow(dowOf(p.d)));
+}
+/* first day of the generated plan's first week; history before it is the hand-built RUN_PLAN */
+const genStart = (db: Doc) => (db.genPlan?.length ? mondayOf(db.genPlan[0].d) : null);
+
 /* base plan: the generated one once he has onboarded, else the original hand-built weeks (history stays either way) */
 export function basePlan(db: Doc): PlannedRun[] {
-  if (!db.genPlan?.length) return RUN_PLAN;
-  const start = mondayOf(db.genPlan[0].d);
+  const start = genStart(db);
+  if (start == null) return RUN_PLAN;
   const history: PlannedRun[] = RUN_PLAN.filter((p) => p.d < start).map((p) => ({ phase: "Base", ...p }));
-  return history.concat(db.genPlan);
+  return history.concat(generatedPlan(db));
+}
+/* a generated run the split doesn't allow, with no edit of his on that day: hidden everywhere */
+function offSplitGenerated(db: Doc, k: string, base: PlannedRun | undefined) {
+  const start = genStart(db);
+  return !!base && start != null && k >= start && base.type !== "race" && !isSplitRunDow(dowOf(k)) && !db.runPlan?.[k];
 }
 export function planFor(db: Doc, k: string): PlannedRun | null {
   const base = basePlan(db).find((p) => p.d === k);
   const o = db.runPlan?.[k];
-  if (!o) return base || null;
+  if (!o) return offSplitGenerated(db, k, base) ? null : base || null;
   if (o.removed) return null;
   return {
     d: k, type: o.type || base?.type || "easy", mi: o.mi != null ? +o.mi : base?.mi || 3,
@@ -393,9 +407,9 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
   racesAll(db).forEach((r) => { if (!r.done && r.d >= today && r.d <= goal.d) races[r.d] = r; });
   const raceMi = (r: Race) => distMi(r.dist);
   const gMi = raceMi(goal), isM = gMi >= 20;
-  const days = (prof.days || [3, 5, 6]).slice();
-  const longDow = prof.longDay != null ? prof.longDay : 6;
-  let qDow = prof.qualityDay != null ? prof.qualityDay : 3;
+  // run days come from the weekly split (Wed tempo, Fri easy, Sat long), never from the profile's old day picks
+  const { days, longDay: longDow, qualityDay } = splitRunSchedule();
+  let qDow = qualityDay;
   if (qDow === longDow) qDow = days.find((d) => d !== longDow) ?? -1;
   const ramp = prof.push ? 1.12 : 1.08, peakLong = prof.peakLong || (isM ? 20 : gMi >= 13 ? 12 : Math.max(6, Math.round(gMi * 1.2)));
   const ws = mondayOf(today), nWeeks = Math.ceil((gapDays(today, goal.d) + ((dowOf(today) + 6) % 7) + 1) / 7);
@@ -468,10 +482,38 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
   }
   return plan;
 }
+/* Sets the profile's run days to the split's. Returns true when something changed. */
+export function alignProfileToSplit(db: Doc): boolean {
+  const p = db.runProfile;
+  if (!p) return false;
+  const s = splitRunSchedule();
+  const same = Array.isArray(p.days) && p.days.length === s.days.length && s.days.every((d) => p.days.includes(d));
+  if (same && p.longDay === s.longDay && p.qualityDay === s.qualityDay) return false;
+  p.days = s.days.slice(); p.longDay = s.longDay; p.qualityDay = s.qualityDay;
+  return true;
+}
+const EMPTY_STRAVA: Strava = { acts: [], fetchedAt: 0, connected: null, athlete: null };
+/* On load (and whenever sync brings a document in): the profile follows the split, and a generated plan
+ * with runs from today on that sit on split lift or rest days is rebuilt from today on. Past generated
+ * runs stay as history, and his own runPlan edits are kept. Returns true when the document changed. */
+export function migrateRunPlanToSplit(db: Doc, today: string, strava: Strava = EMPTY_STRAVA): boolean {
+  let changed = alignProfileToSplit(db);
+  const gen = db.genPlan;
+  if (gen?.length && gen.some((p) => p && p.d >= today && p.type !== "race" && !isSplitRunDow(dowOf(p.d)))) {
+    const kept = gen.filter((p) => p.d < today);
+    const fresh = db.runProfile ? genRunPlan(db, strava, today, db.runProfile) : gen.filter((p) => p.d >= today && (p.type === "race" || isSplitRunDow(dowOf(p.d))));
+    const next = kept.concat(fresh);
+    db.genPlan = next.length ? next : null;
+    changed = true;
+  }
+  return changed;
+}
+
 /* regenerate from the profile; edits to past days are kept */
 export function rebuildRunPlan(store: Store, today: string) {
   const db = store.db;
   if (!db.runProfile) return 0;
+  alignProfileToSplit(db);
   db.genPlan = genRunPlan(db, store.strava, today, db.runProfile);
   Object.keys(db.runPlan || {}).forEach((d) => { if (d >= today) db.runPlan[d] = null; });
   // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and the

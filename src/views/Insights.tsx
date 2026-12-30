@@ -2,7 +2,7 @@
 import { useEffect } from "preact/hooks";
 import { store, today, useStore } from "../data/app";
 import { GOAL_HI, GOAL_RANGE, rollingAvg, weighIns } from "../domain/body";
-import { niceDate } from "../domain/dates";
+import { addDays, niceDate } from "../domain/dates";
 import { fmtPace, hms, isRunAct, predictSec, readiness, shoeMiles, shoesOf, upcomingRaces, vdotFrom } from "../domain/run";
 import type { Activity } from "../data/types";
 import { atom, useAtom } from "../ui/atom";
@@ -60,7 +60,8 @@ export function Insights() {
   const s = useStore();
   const k = useAtom(today), r = useAtom(read);
   useEffect(() => void loadInsights(), [s.strava.fetchedAt > 0, k]);
-  const cutoff = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10);
+  // local calendar day, 180 days back: toISOString() is UTC and moved the cutoff a day ahead after 7 PM ET
+  const cutoff = addDays(k, -180);
   const all = s.strava.acts.filter(isRunAct).slice().sort((a, b) => (a.date < b.date ? -1 : 1));
   const runs = all.filter((a) => a.date >= cutoff);
   const eff = runs.map(efficiency), flat = runs.map(flatEquivalent);

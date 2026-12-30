@@ -32,6 +32,20 @@ export const SPLIT: Record<number, SplitDay> = {
   0: { label: "Rest", kind: "rest" },
 };
 
+/* The split's run days, Monday first: the one source of truth for which days the run plan may use.
+ * [{ dow: 3, type: "tempo" }, { dow: 5, type: "easy" }, { dow: 6, type: "long" }] */
+export const SPLIT_RUN_DAYS: { dow: number; type: RunType }[] = [1, 2, 3, 4, 5, 6, 0]
+  .filter((d) => SPLIT[d].run)
+  .map((d) => ({ dow: d, type: SPLIT[d].run! }));
+export const isSplitRunDow = (dow: number) => !!SPLIT[dow]?.run;
+/* the split's run schedule as a run profile stores it: Wed/Fri/Sat, long on Sat, the workout on Wed */
+export function splitRunSchedule(): { days: number[]; longDay: number; qualityDay: number } {
+  const days = SPLIT_RUN_DAYS.map((x) => x.dow);
+  const longDay = SPLIT_RUN_DAYS.find((x) => x.type === "long")?.dow ?? days[days.length - 1];
+  const qualityDay = SPLIT_RUN_DAYS.find((x) => x.type === "tempo" || x.type === "interval")?.dow ?? days.find((d) => d !== longDay) ?? days[0];
+  return { days, longDay, qualityDay };
+}
+
 export interface ProgramItem { name: string; scheme: string; wt: number; est?: boolean }
 /* wt is the starting load when there is no history. est marks a guess to be corrected by the first logged set. */
 export const PROGRAM: Partial<Record<DayKind, ProgramItem[]>> = {
