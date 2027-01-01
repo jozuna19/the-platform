@@ -7,10 +7,12 @@ import type { Doc, Health, Strava } from "./types";
 export const KEY = "platform.v2";
 export const CFGKEY = "platform.cfg";
 export const BASEKEY = "platform.v2.base";
-/* what each open tab saved lately, one key per tab and save: platform.v2.tab.<tab>.<time> (see readShared) */
+/* the saves that wait to go into the shared copy, one key for each: platform.v2.tab.<tab>.<number> (see readShared) */
 export const PENDING = "platform.v2.tab.";
-/* far longer than one tab takes to read, merge and write the shared copy */
-export const SETTLE_MS = 60000;
+/* whoever holds this lock is the only one writing the shared copy */
+export const LOCK = "platform.v2.write";
+/* how many closed tabs the shared copy still remembers the last save of */
+const TABS_KEPT = 50;
 
 export interface Config { url?: string; tok?: string }
 /* "" sync not set up · sync in flight · ok in sync · off failed (offline or server), retrying · auth token rejected */
@@ -42,11 +44,13 @@ class SyncFailure extends Error {
 }
 export interface KeyValue {
   getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void;
-  /* to list the keys, as localStorage does. Without them two tabs that save at the same moment aren't kept apart. */
+  /* to list the keys, as localStorage does. Without them there is one tab, and it writes the copy itself. */
   readonly length?: number; key?(i: number): string | null;
 }
 export interface StoreEnv {
   storage: KeyValue;
+  /* navigator.locks, where the browser has it */
+  locks?: { request(name: string, fn: () => void): Promise<unknown> };
   fetch: typeof fetch;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(id: any): void;
@@ -58,29 +62,35 @@ function parse(s: string | null): any {
   try { return JSON.parse(s as string); } catch { return null; }
 }
 
-/* a tab's recent changes: the fields it changed, as they were and as it saved them */
-interface Pending { base: Partial<Doc>; doc: Partial<Doc> }
-/* the copy on this device: as stored, the saves waiting next to it, the newest save of each tab it holds, and all of it merged */
-interface Shared { raw: string; keys: string[]; tabs: Record<string, number>; doc: Doc }
+/* one save: the fields it changed, as they were and as it saved them. Or a reset: nothing saved before it counts. */
+interface Change { base: Partial<Doc>; doc: Partial<Doc> }
+type Pending = Change | { reset: true };
+/* What is on this device: the shared copy as stored (ok: it can be read), the saves waiting next to it, and all of it
+ * merged. listed: the newest save of each tab that the stored copy holds. tabs: the same for the merged document. */
+interface Shared { raw: string | null; ok: boolean; keys: string[]; listed: Record<string, number>; tabs: Record<string, number>; doc: Doc }
 const savedBy = (key: string) => { const at = key.lastIndexOf("."); return { tab: key.slice(PENDING.length, at), seq: Number(key.slice(at + 1)) }; };
-function changed(from: Doc, to: Doc): Pending | null {
+function changed(from: Doc, to: Doc): Change | null {
   const a = from as any, b = to as any, out: { base: any; doc: any } = { base: {}, doc: {} };
   const fields = new Set([...Object.keys(a), ...Object.keys(b)].filter((k) => !Sync.same(a[k], b[k])));
   if (fields.has("lifts") || fields.has("log")) fields.add("lifts").add("log"); // a card's count goes with its sets
   for (const k of fields) { out.base[k] = a[k] ?? null; out.doc[k] = b[k] ?? null; }
   return fields.size ? out : null;
 }
+/* Makes the change of one save on top of `doc`. Its base never counts as the newer one, or the merge would set it aside. */
+const replay = (doc: Doc, x: Change): Doc =>
+  Sync.reconcile({ ...doc, ...x.base, meta: { ...(x.base.meta ?? doc.meta), updated: 0 } }, doc, { ...doc, ...x.doc }, null).doc;
 
 /* Owns the document, its local copy and every conversation with the backend's /state and /health.
  * Every write to the cloud is read, merge, write (see sync.js). */
 export function createStore(env: StoreEnv) {
   const { storage } = env;
   const tab = "t" + Math.random().toString(36).slice(2, 10);
-  let seq = 0; // the time of this tab's newest save
-  let recent: { at: number; base: Doc }[] = []; // its saves of the last SETTLE_MS, each with the copy it was made on
-  let shared: Shared | null = null; // the copy on this device as this tab last read or wrote it
+  let seq = 0; // the number of this tab's newest save
+  let unsaved = false; // the newest save found no room under a key of its own, so only the shared copy can hold it
+  let queued = false; // this tab is waiting for the lock
+  let shared: Shared | null = null; // what was on this device when this tab last read or wrote it
   shared = readShared();
-  let db: Doc = shared ? clone(shared.doc) : Sync.normalize(parse(storage.getItem(KEY)));
+  let db: Doc = clone(shared.doc);
   let base: { url: string; doc: Doc } | null = parse(storage.getItem(BASEKEY));
   /* the generated run plan follows the weekly split; a plan built from older run-day picks is rebuilt.
    * Done before boot is taken, so the merge never reads the migration as an edit of his. */
@@ -115,6 +125,7 @@ export function createStore(env: StoreEnv) {
   const root = () => (cfg.url || "").replace(/\/$/, "");
   const connected = () => !!(cfg.url && cfg.tok);
   if (migratedOnLoad) localSave(); // after connected: localSave reads it when storage fails
+  else if (env.locks && shared.keys.length) compact(); // what a closed tab left
   const auth = () => ({ Authorization: "Bearer " + cfg.tok });
 
   function setStorageError(next: string | null) {
@@ -122,44 +133,51 @@ export function createStore(env: StoreEnv) {
     storageError = next;
     emit();
   }
-  /* Every open tab writes the same copy, and localStorage can't hold the others off while one of them reads, merges and
-   * writes it: a save made in between would be overwritten. So each save is first written under a key of its own, which no
-   * other tab writes, and the shared copy lists the ones it holds (`tabs`). One that a slower tab wrote over is missing
-   * from that list, and is merged in again by whoever reads the copy next. It is removed once every write that could have
-   * started without it is over (SETTLE_MS). Nothing here waits, so a log is on the device as soon as save() returns. */
+  /* Every open tab shares one copy of the document, and localStorage can't hold the others off while one of them reads,
+   * merges and writes it. So a save doesn't write it. It writes what it changed under a key of its own, which no other tab
+   * writes, and is on the device as soon as save() returns. The shared copy is rewritten from itself and those keys with
+   * the lock held (compact), so nobody can write over it with something older, however long a tab was suspended.
+   * The copy lists the saves it holds (`tabs`). One it doesn't list is merged in by whoever reads, in the order they were
+   * made. One it lists is removed by whoever holds the lock next. In a browser without locks a suspended tab can still
+   * write an older copy, so there they all stay until the room is needed. */
   function pendingKeys(): string[] {
     const out: string[] = [];
     for (let i = 0; i < (storage.length ?? 0); i++) { const k = storage.key?.(i); if (k?.startsWith(PENDING)) out.push(k); }
     return out.sort();
   }
-  /* What the tabs have saved on this device, or null when there is no copy that can be read. */
-  function readShared(): Shared | null {
-    let keys: string[] = [], found: (string | null)[] = [], raw: string | null = null;
-    for (let tries = 0; tries < 5; tries++) {
-      keys = pendingKeys(); // before the copy: one that is gone by then was in the copy first
-      found = keys.map((k) => storage.getItem(k));
+  function holds(tabs: Record<string, number>, key: string) { const x = savedBy(key); return tabs[x.tab] >= x.seq; }
+  /* What the tabs have saved on this device. */
+  function readShared(): Shared {
+    let raw: string | null = null, keys: string[] = [], found: (string | null)[] = [];
+    for (let tries = 0; tries < 20; tries++) { // again when another tab wrote in between: the copy and the keys go together
       raw = storage.getItem(KEY) ?? null;
-      if (!found.includes(null)) break; // else a tab replaced its own just now: look again
+      keys = pendingKeys();
+      if (shared && raw === shared.raw && keys.join() === shared.keys.join()) return shared;
+      found = keys.map((k) => storage.getItem(k));
+      if ((storage.getItem(KEY) ?? null) === raw && pendingKeys().join() === keys.join()) break;
     }
-    if (raw === null) return null;
-    if (shared && raw === shared.raw && keys.join() === shared.keys.join()) return shared;
-    const copy = parse(raw);
-    if (!Sync.isDoc(copy) || !copy.meta) return null;
-    const tabs: Record<string, number> = { ...copy.tabs };
-    let doc = Sync.normalize(copy);
-    const missing = keys.flatMap((k, i) => {
-      const { tab: from, seq: at } = savedBy(k), x: Pending | null = tabs[from] >= at ? null : parse(found[i]);
-      return x?.base && x.doc ? [{ ...x, at }] : [];
-    }).sort((x, y) => (x.doc.meta?.updated || 0) - (y.doc.meta?.updated || 0) || x.at - y.at);
-    for (const x of missing) doc = Sync.reconcile({ ...doc, ...x.base }, doc, { ...doc, ...x.doc }, null).doc;
-    return { raw, keys, tabs, doc };
+    const copy = parse(raw), ok = Sync.isDoc(copy) && !!copy.meta;
+    // a copy another program broke or removed: what this tab last knew to be on the device stands in for it
+    const known = ok ? null : shared;
+    const listed: Record<string, number> = known ? {} : { ...copy?.tabs }, tabs = { ...(known ? known.tabs : listed) };
+    let doc = known ? clone(known.doc) : Sync.normalize(copy), wiped = false;
+    const saves = keys.map((k, i) => ({ ...savedBy(k), isNew: !holds(tabs, k), text: found[i] }))
+      .sort((a, b) => a.seq - b.seq || (a.tab < b.tab ? -1 : 1));
+    for (const { tab: from, seq: at, isNew, text } of saves) {
+      if (text === null || !(isNew || wiped)) continue; // after a reset the copy didn't know of, all that follows is made again
+      const x: Pending | null = parse(text);
+      if (x && "reset" in x) { doc = Sync.normalize({}); wiped = true; }
+      else if (x?.base && x.doc) doc = replay(doc, x);
+      tabs[from] = Math.max(tabs[from] || 0, at);
+    }
+    return { raw, ok, keys, listed, tabs, doc };
   }
   /* Merges in what other tabs saved since this one last read or wrote, the way a cloud copy is, with the version both
    * started from as the base. True when there was something. */
   function absorb(): boolean {
-    let now: Shared | null = null;
+    let now: Shared;
     try { now = readShared(); } catch { return false; }
-    if (!now || now === shared) return false;
+    if (now === shared) return false;
     const was = shared;
     shared = now;
     if (was && Sync.same(was.doc, now.doc)) return false;
@@ -175,60 +193,88 @@ export function createStore(env: StoreEnv) {
     if (other?.url !== url || !other.doc?.meta) return;
     if (!base || base.url !== url || other.doc.meta.updated > (base.doc.meta?.updated || 0)) base = other;
   }
-  /* Writes the document to this device. A full or blocked storage is reported, never swallowed:
-   * the data is still in memory and in the cloud copy, but it would not survive a reload. */
-  function localSave(merge = true) {
-    if (!merge) { // a reset: nothing any tab saved before counts
-      try { pendingKeys().forEach((k) => storage.removeItem(k)); } catch { /* ignore */ }
-      shared = null;
-      recent = [];
-    }
-    let now = 0, json = "", tabs: Record<string, number> = {};
-    do { // again if the device slept in between: what was read is too old to write over
-      now = Date.now();
-      if (merge) absorb();
-      seq = Math.max(now, seq + 1);
-      tabs = {};
-      const held = shared?.keys || [];
-      for (const [t, n] of Object.entries(shared?.tabs || {})) if (now - n < 10 * SETTLE_MS || held.some((k) => savedBy(k).tab === t)) tabs[t] = n;
-      for (const k of held) { const x = savedBy(k); tabs[x.tab] = Math.max(tabs[x.tab] || 0, x.seq); }
-      tabs[tab] = seq;
-      json = JSON.stringify({ ...db, tabs });
-    } while (Date.now() - now > SETTLE_MS / 2);
-
-    const settled = (at: number) => Math.abs(now - at) > SETTLE_MS;
-    const drop = (k: string) => { try { storage.removeItem(k); return true; } catch { return false; } };
-    const inCopy = shared?.tabs || {};
-    let keys = (shared?.keys || []).filter((k) => { const x = savedBy(k); return !(settled(x.seq) && inCopy[x.tab] >= x.seq && drop(k)); });
-    // this tab's new one covers all it saved lately, so it replaces the one before
-    recent = recent.filter((x) => !settled(x.at));
-    const from = shared?.doc ?? Sync.normalize({}), mine = merge && storage.key ? changed(recent[0]?.base ?? from, db) : null;
-    const key = PENDING + tab + "." + seq;
-    let covered = false;
-    if (mine) try { storage.setItem(key, JSON.stringify(mine)); covered = true; } catch { /* no room for it: the copy matters more */ }
-
-    const room = [() => { if (covered) { storage.removeItem(key); covered = false; } }, () => storage.removeItem(BASEKEY)]; // the data beats both
+  function drop(key: string): boolean { try { storage.removeItem(key); return true; } catch { return false; } }
+  /* Writes one key. With no room, the saves the shared copy already holds make way, oldest first, and then the cloud copy
+   * last seen: the data beats both. Returns what went wrong, or null. */
+  function put(key: string, value: string): unknown {
+    let room: string[] | null = null;
     for (;;) {
-      try { storage.setItem(KEY, json); break; } catch (e) {
-        const free = room.shift();
-        if (free) { try { free(); } catch { /* blocked: the next try says so */ } continue; }
-        env.onError?.(e);
-        setStorageError("This device's storage is full, so new logs may not survive a reload." + (connected() ? " They are kept only once cloud sync has run." : " Export a backup now."));
-        return;
+      try { storage.setItem(key, value); return null; } catch (e) {
+        if (!room) {
+          try {
+            const tabs = parse(storage.getItem(KEY))?.tabs || {}; // as stored right now
+            room = pendingKeys().filter((k) => holds(tabs, k)).sort((a, b) => savedBy(a).seq - savedBy(b).seq);
+          } catch { room = []; }
+          if (key !== BASEKEY) room.push(BASEKEY);
+        }
+        const k = room.shift();
+        if (!k) return e || new Error("storage failed");
+        if (drop(k) && shared) shared = { ...shared, keys: shared.keys.filter((x) => x !== k) };
       }
     }
-    if (covered || !mine) keys = keys.filter((k) => savedBy(k).tab !== tab || !drop(k));
-    if (covered) keys.push(key);
-    recent.push({ at: now, base: from });
-    const doc = parse(json);
-    delete doc.tabs;
-    shared = { raw: json, keys: keys.sort(), tabs, doc };
-    setStorageError(null);
+  }
+  /* Writes one save under its own key. Its number is later than every save this tab has seen, whatever the clock says. */
+  function record(x: Pending): boolean {
+    if (!storage.key || !shared) return false;
+    seq = Math.max(Date.now(), seq + 1, ...Object.values(shared.tabs).map((n) => n + 1));
+    const key = PENDING + tab + "." + seq;
+    if (put(key, JSON.stringify(x))) return false;
+    shared = { ...shared, keys: [...shared.keys, key].sort(), tabs: { ...shared.tabs, [tab]: seq }, doc: clone(db) };
+    return true;
+  }
+  function storageFull() {
+    setStorageError("This device's storage is full, so new logs may not survive a reload." + (connected() ? " They are kept only once cloud sync has run." : " Export a backup now."));
+  }
+  /* Brings the shared copy up to date, with the lock held where the browser has one. */
+  function compact() {
+    if (!env.locks) return rewrite(false);
+    if (queued) return;
+    queued = true;
+    env.locks.request(LOCK, () => { queued = false; rewrite(true); }).catch((e) => { queued = false; env.onError?.(e); });
+  }
+  function rewrite(locked: boolean) {
+    const whole = unsaved, news = whole && absorb();
+    let now: Shared;
+    try { now = whole && shared ? shared : readShared(); } catch (e) { env.onError?.(e); return; }
+    if (whole || !now.ok || now.keys.some((k) => !holds(now.listed, k))) {
+      const current = now === shared, doc = whole ? clone(db) : now.doc, waiting = new Set(now.keys.map((k) => savedBy(k).tab));
+      const tabs = Object.fromEntries(Object.entries(now.tabs).sort((a, b) => b[1] - a[1]).filter(([t], i) => i < TABS_KEPT || waiting.has(t)));
+      const json = JSON.stringify({ ...doc, tabs }), failed = put(KEY, json);
+      if (failed) {
+        if (whole) { env.onError?.(failed); storageFull(); } // else every save is still there under its own key
+        return;
+      }
+      if (current) shared = { raw: json, ok: true, keys: shared!.keys, listed: tabs, tabs, doc };
+      if (whole) { unsaved = false; setStorageError(null); }
+    }
+    // only those the copy held before this: another tab may see what is written here a moment after it gets the lock
+    if (locked) {
+      const gone = new Set(now.keys.filter((k) => holds(now.listed, k) && drop(k)));
+      if (shared && gone.size) shared = { ...shared, keys: shared.keys.filter((k) => !gone.has(k)) };
+    }
+    if (news) emit();
+  }
+  /* Writes the document to this device. A full or blocked storage is reported, never swallowed:
+   * the data is still in memory and in the cloud copy, but it would not survive a reload. */
+  function localSave() {
+    absorb();
+    const mine = shared && changed(shared.doc, db);
+    unsaved = !!mine && !record(mine);
+    if (!unsaved) setStorageError(null);
+    else if (env.locks) storageFull(); // until the copy is written, which has to wait for the lock
+    compact();
+  }
+  /* Clears what every tab saved on this device. It is a save of its own, so an older copy written late can't undo it. */
+  function localReset() {
+    try { shared = readShared(); } catch { /* blocked: the write below says so */ }
+    if (shared) { shared.keys.forEach(drop); shared = { ...shared, keys: [] }; }
+    unsaved = !record({ reset: true });
+    if (!unsaved) setStorageError(null);
+    compact();
   }
   function setBase(url: string, doc: Doc) {
     base = { url, doc };
-    try { storage.setItem(BASEKEY, JSON.stringify(base)); }
-    catch { try { storage.removeItem(BASEKEY); } catch { /* ignore */ } }
+    if (put(BASEKEY, JSON.stringify(base))) drop(BASEKEY);
   }
   /* after merging a cloud copy, that copy is what this device last saw; a stale (older) read never moves it back */
   function advanceBase(url: string, remote: unknown) {
@@ -469,7 +515,7 @@ export function createStore(env: StoreEnv) {
       synced = false;
       acked = -1;
       try { storage.removeItem(BASEKEY); } catch { /* ignore */ }
-      localSave(false); // over whatever another tab saved
+      localReset(); // over whatever another tab saved
       emit();
     },
     /* Adds a backup to what is here; never removes. */
