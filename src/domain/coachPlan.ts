@@ -226,7 +226,7 @@ export function planContext(store: Store, today: string) {
     next7Days: next7Days(store, today),
     trainingDays: liftDays(db).map((k) => ({ name: db.programs[k].name, id: k, weekdays: on(k), exercises: programItems(db, k).map((x) => x.name + " " + x.scheme + load(x.wt)) })),
     targets: { trainingDay: t("train"), restDay: t("rest"), steps: stepGoal(db) },
-    pendingSuggestions: suggestionsFor(store, today).map((s) => ({ title: s.title, from: s.src === "coach" ? "you" : "the plan engine", why: s.reason, wouldChange: linesText(s.lines), status: "waiting for him, not applied" })),
+    pendingSuggestions: suggestionsFor(store, today).map((s) => ({ title: s.title, from: s.src === "coach" ? "you" : "the plan engine", why: s.reason, ...(s.warning ? { wouldChange: "nothing", status: "a warning on his screen, with nothing to accept" } : { wouldChange: linesText(s.lines), status: "waiting for him, not applied" }) })),
   };
 }
 export { isDate };

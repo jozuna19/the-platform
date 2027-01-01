@@ -228,6 +228,9 @@ function cleanPrograms(d){
 /* Records where one whole copy wins, by edit time: a split day, a lift program, a day's lift adjustment, a
  * suggestion card, and the answer John gave to one (resolved). */
 var STAMPED=/^(split|programs|liftPlan|suggestions|resolved)\.[^.]+$/;
+/* Run edits are the same once one of the two copies has a time. Older builds wrote them without one. */
+var RUN_EDIT=/^runPlan\.[^.]+$/;
+function dated(x){ return isObj(x)&&num(x.ts)>0; }
 function mergeStamped(base,mine,theirs){
   if(same(mine,theirs)) return mine;
   if(base!==undefined){ if(same(mine,base)) return theirs; if(same(theirs,base)) return mine; }
@@ -237,7 +240,7 @@ function mergeStamped(base,mine,theirs){
   if(ts==="accepted"&&ms==="dismissed") return theirs;
   var tm=(isObj(mine)&&num(mine.ts))||0, tt=(isObj(theirs)&&num(theirs.ts))||0;
   if(tm!==tt) return tm>tt?mine:theirs;
-  // a lift adjustment taken back leaves {cleared:true, ts}: in a tie, taking it back wins
+  // a lift adjustment or a run edit taken back leaves {cleared:true, ts}: in a tie, taking it back wins
   var cm=isObj(mine)&&mine.cleared===true, ct=isObj(theirs)&&theirs.cleared===true;
   if(cm!==ct) return cm?mine:theirs;
   return json(mine)>=json(theirs)?mine:theirs;
@@ -452,7 +455,7 @@ function merge(base,mine,theirs,path,ctx){
   if(key&&(Array.isArray(mine)||Array.isArray(theirs))) return mergeList(base,mine,theirs,path,key,ctx);
   if(hasId(mine)&&hasId(theirs)&&(path==="lifts.*"||FOOD_ITEM.test(path))) return mergeById(isObj(base)?base:undefined,mine,theirs);
   if(isObj(mine)&&isObj(theirs)&&/^stack\.[^.]+$/.test(path)) return mergeStackDay(isObj(base)?base:undefined,mine,theirs,path,ctx);
-  if(STAMPED.test(path)) return mergeStamped(base,mine,theirs);
+  if(STAMPED.test(path)||(RUN_EDIT.test(path)&&isObj(mine)&&isObj(theirs)&&(dated(mine)||dated(theirs)))) return mergeStamped(base,mine,theirs);
   if(isObj(mine)&&isObj(theirs)&&!ATOMIC.test(path)){
     var both=mergeObject(base,mine,theirs,path,ctx);
     // a set or exercise put back after a delete keeps the later time, or the old tombstone would drop it again
@@ -621,10 +624,12 @@ function reconcile(base,local,remote,boot){
 function importBackup(current,file){
   var mine=normalize(clone(current)), theirs=normalize(clone(file));
   var at=stamp(mine), deleted=mine.meta.deleted;
-  /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync */
-  ["split","programs","liftPlan"].forEach(function(f){
+  /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync. So does
+   * a run edit, but not one the file only says was taken back: restoring never removes. */
+  ["split","programs","liftPlan","runPlan"].forEach(function(f){
     Object.keys(theirs[f]).forEach(function(k){
       var x=theirs[f][k];
+      if(f==="runPlan"&&isObj(x)&&x.cleared===true) return;
       if(isObj(file)&&own(file[f],k)&&isObj(x)&&!same(x,mine[f][k])) x.ts=at;
     });
   });

@@ -79,6 +79,25 @@ describe("the weekly cap is the cap", () => {
     expect(c.reason).toContain("18 miles");
     expect(c.reason).not.toContain("come down to fit it");
   });
+  /* 20 is his biggest week, so the cap is 22. Tempo 17, easy 3, long 3: nothing that may be cut */
+  const stuck = () => planStore(done(PREV), { runPlan: { [WED]: { type: "tempo", mi: 17, note: "" }, [FRI]: { type: "easy", mi: 3, note: "" }, [SAT]: { type: "long", mi: 3, note: "" } } });
+  test("when no run can be trimmed at all, it still warns, says why, and changes nothing", () => {
+    const store = stuck(), c = card(store, MON, "load:");
+    expect(miles(store.db, MON)).toBe(23);
+    expect(c).toMatchObject({ id: "load:" + MON, title: "Over your weekly limit", warning: true, changes: [], lines: [{ area: "run", to: "23 miles, over the 22 mile limit" }] });
+    expect(c.reason).toContain("can't be trimmed automatically, because workouts stay whole and no run drops below 3 miles");
+  });
+  test("dismissed, the warning stays away for that week, also on another device", () => {
+    const store = stuck(), other = clone(store.db);
+    store.update((db) => answerSuggestion(db, "load:" + MON, "dismissed"));
+    for (const today of [MON, TUE]) expect(ids(store, today).filter((x) => x.startsWith("load:"))).toEqual([]);
+    for (const db of [merge(null, store.db, other), merge(null, other, store.db)]) expect(ids(planStore(done(PREV), db), MON)).toEqual([]);
+  });
+  test("a week at the cap says nothing", () => {
+    const store = stuck();
+    store.update((db) => { db.runPlan[WED] = { type: "tempo", mi: 16, note: "" }; });
+    expect(ids(store, MON)).toEqual([]);
+  });
 });
 
 describe("a run he skipped", () => {

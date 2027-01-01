@@ -10,11 +10,12 @@ import type { Store } from "../data/store";
 import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf, niceDate } from "./dates";
 import { planChanges, type Line } from "./changes";
 import { musclesFor } from "./muscles";
-import { actType, curZones, goalRace, HARD, healthWallTime, isRunAct, planDone, planFor, planLabel, readiness, runsOn, wallTime, wasMoved, type Zones } from "./run";
+import { actType, curZones, goalRace, HARD, healthWallTime, isRunAct, planDone, planFor, planLabel, readiness, runEdit, runsOn, wallTime, wasMoved, type Zones } from "./run";
 import { DOW_NAMES, isLiftKind, kindInfo, lastSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER } from "./training";
 
-export interface Suggestion { id: string; src: "plan" | "coach"; title: string; reason: string; changes: Change[]; lines: Line[] }
-interface Draft { id: string; title: string; reason: string; changes: Change[] }
+export interface Suggestion { id: string; src: "plan" | "coach"; title: string; reason: string; changes: Change[]; lines: Line[]; warning?: boolean }
+/* warning: something he should know that no change here would fix. It has no changes, and can only be dismissed. */
+interface Draft { id: string; title: string; reason: string; changes: Change[]; warning?: Line }
 
 /* ---------- the numbers the rules use ---------- */
 export const SPORT_GAP_H = 36; // a hard run or heavy legs this soon after a field sport is too soon
@@ -264,7 +265,7 @@ function madeUp(w: World, p: PlannedRun): boolean {
 function missedRuns(w: World): PlannedRun[] {
   const out: PlannedRun[] = [], used = new Set<string>();
   for (let n = 9; n >= 1; n--) {
-    const k = addDays(w.today, -n), o = w.db.runPlan[k], skipped = o?.removed && o.skipped ? o : null;
+    const k = addDays(w.today, -n), o = runEdit(w.db, k), skipped = o?.removed && o.skipped ? o : null;
     // what he skipped is on the record itself (an older one doesn't say, so the generated plan does)
     const was = skipped?.type && skipped.mi ? { d: k, type: skipped.type, mi: +skipped.mi, note: skipped.note || "", steps: skipped.steps } : null;
     const p = planFor(w.db, k) ?? was ?? (skipped ? w.db.genPlan?.find((x) => x.d === k) ?? null : null);
@@ -360,7 +361,7 @@ function fromEffort(w: World, easing: boolean): Draft | null {
   if (p && room(w, p.d) >= 0.5) changes.push({ op: "run", date: p.d, edit: { mi: p.mi + 0.5 } });
   return { id: "effort:" + week + ":up", title: "You're ahead of your paces", reason: good + " of your last " + scores.length + " planned runs came easier than planned. Training paces drop by 5 seconds a mile. Goal pace stays the same.", changes };
 }
-/* A week planned well past what he has been running. */
+/* A week planned well past what he has been running. When no run can be made shorter it is still said, as a warning. */
 function tooMuch(w: World): Draft | null {
   if (w.base === null) return null;
   const k = addDays(w.today, 1), monday = mondayOf(k), days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
@@ -370,12 +371,17 @@ function tooMuch(w: World): Draft | null {
   const runs = days.map((d) => ahead(w, d)).filter((p): p is PlannedRun => !!p);
   const changes = trim(runs, Math.ceil((total - cap - 0.01) * 2) / 2);
   const cut = changes.reduce((a, c) => a + (c.op === "run" ? runs.find((p) => p.d === c.date)!.mi - c.edit!.mi! : 0), 0), left = total - cut, one = (x: number) => Math.round(x * 10) / 10;
-  const limit = "Growing about 10% a week is the safer limit, " + one(cap) + " miles";
-  return changes.length ? {
-    id: "load:" + monday, title: "A big jump in miles",
-    reason: "The week of " + short(monday) + " comes to " + one(total) + " miles. Your biggest recent week was " + one(w.base) + ". " + (left <= cap + 0.01 ? limit + ", so the runs come down to fit it."
-      : limit + ". Trimming only gets this week down to " + one(left) + ", because workouts stay whole and no run drops below 3 miles or 60%. Skip a run to get under it."), changes,
-  } : null;
+  if (!runs.length) return null; // the miles are run already: nothing is left to decide
+  const over = "The week of " + short(monday) + " comes to " + one(total) + " miles. Your biggest recent week was " + one(w.base) + ". Growing about 10% a week is the safer limit, " + one(cap) + " miles";
+  const why = "because workouts stay whole and no run drops below 3 miles or 60%. Skip a run to get under it.";
+  if (!changes.length) return {
+    id: "load:" + monday, title: "Over your weekly limit", reason: over + ". It can't be trimmed automatically, " + why, changes,
+    warning: { area: "run", label: "Week of " + short(monday), from: "", to: one(total) + " miles, over the " + one(cap) + " mile limit" },
+  };
+  return {
+    id: "load:" + monday, title: "A big jump in miles", changes,
+    reason: over + (left <= cap + 0.01 ? ", so the runs come down to fit it." : ". Trimming only gets this week down to " + one(left) + ", " + why),
+  };
 }
 
 const touched = (d: Draft) => d.changes.flatMap((c) => (c.op === "run" ? [c.date, c.moveTo || ""] : c.op === "lift" ? [c.date + "L"] : c.op === "pace" ? ["pace"] : [])).filter(Boolean);
@@ -416,7 +422,11 @@ export function suggestionsFor(store: Store, today: string): Suggestion[] {
     // an old copy of the document must never be judged: wait for the first sync when there is one to wait for
     ...(store.connected() && !store.synced ? [] : engine({ db, strava, health, today, zones: curZones(db, strava, today), base: baseMiles(strava, today) })).map((d) => ({ ...d, src: "plan" as const })),
   ];
-  const out = drafts.flatMap((d) => readable(() => { const p = planChanges(db, strava, today, d.changes); return p.ok ? [{ ...d, lines: p.lines }] : []; }, []));
+  const out = drafts.flatMap(({ warning, ...d }) => readable((): Suggestion[] => {
+    if (warning) return [{ ...d, lines: [warning], warning: true }];
+    const p = planChanges(db, strava, today, d.changes);
+    return p.ok ? [{ ...d, lines: p.lines }] : [];
+  }, []));
   memo = { rev: store.rev, today, store, out };
   return out;
 }

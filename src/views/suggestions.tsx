@@ -1,5 +1,5 @@
 /* "Plan update suggested": what the plan engine or the Coach proposes, with exact before and after. Nothing
- * changes until he taps Accept, and Accept can be undone. */
+ * changes until he taps Accept, and Accept can be undone. A warning has nothing to accept, only Dismiss. */
 import { offerUndo, today, toast, takeBack, undoable, useStore } from "../data/app";
 import { suggestionsFor, type Suggestion } from "../domain/adapt";
 import { answerSuggestion, applyChanges, type Area, type Line } from "../domain/changes";
@@ -35,13 +35,13 @@ function SuggestionCard({ s }: { s: Suggestion }) {
     toast("Dismissed. Your plan is unchanged.");
   };
   return (
-    <Card title="Plan update suggested" accent="cyan" class="suggestion" right={s.src === "coach" && <span class="pill">Rocky</span>}>
+    <Card title={s.warning ? "Plan warning" : "Plan update suggested"} accent="cyan" class="suggestion" right={s.src === "coach" && <span class="pill">Rocky</span>}>
       <p class="card-lead">{s.title}</p>
       {s.reason && <p class="small muted">{s.reason}</p>}
       <ChangeLines lines={s.lines} />
       <div class="row gap">
         <button class="btn ghost grow" onClick={dismiss}>Dismiss</button>
-        <button class="btn grow" onClick={accept}>Accept</button>
+        {!s.warning && <button class="btn grow" onClick={accept}>Accept</button>}
       </div>
     </Card>
   );

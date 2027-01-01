@@ -16,7 +16,7 @@ import { SettingsSheet } from "../src/views/sheets";
 import { PlanUpdates, UndoBar } from "../src/views/suggestions";
 import { PriorityVolume, Train } from "../src/views/Train";
 import { Today } from "../src/views/Today";
-import { done, FRI, MON, plan, PREV, profile, run, THU, TUE, WED } from "./plan-helpers";
+import { done, FRI, MON, plan, PREV, profile, run, SAT, THU, TUE, WED } from "./plan-helpers";
 
 let el: HTMLElement;
 function setup(day: string, acts: Activity[] = done(PREV)) {
@@ -135,6 +135,21 @@ describe("the suggestion card", () => {
     show(h(Page, {}));
     expect(el.querySelector(".suggestion")).toBeNull();
     expect(el.querySelector(".undobar")).toBeNull();
+  });
+  test("a week over the limit that can't be trimmed: a warning on Today and Run with only Dismiss", () => {
+    setup(MON);
+    act(() => store.update((db) => { db.runPlan = { [WED]: { type: "tempo", mi: 17, note: "" }, [FRI]: { type: "easy", mi: 3, note: "" }, [SAT]: { type: "long", mi: 3, note: "" } }; }));
+    expect(chatContext(store, MON).pendingSuggestions).toEqual([expect.objectContaining({ title: "Over your weekly limit", wouldChange: "nothing" })]);
+    for (const view of [Today, Run]) {
+      show(h(view, {}));
+      expect(all(".suggestion .card-lead")).toEqual(["Over your weekly limit"]);
+      expect(all(".suggestion button")).toEqual(["Dismiss"]);
+    }
+    click("Dismiss");
+    expect(all(".suggestion")).toEqual([]);
+    show(h(Today, {}));
+    expect(all(".suggestion")).toEqual([]);
+    expect(planFor(store.db, WED)?.mi).toBe(17);
   });
   test("on a phone with full storage, Accept says it isn't saved until the cloud has it", async () => {
     soccer();

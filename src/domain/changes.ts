@@ -10,7 +10,7 @@ import { addDays, fromIso, niceDate } from "./dates";
 import { stepGoal, targetsFor } from "./food";
 import { DOW_NAMES, findDay, findRemovedDay, isActiveDay, kindInfo, liftDays, splitDay, WEEK_ORDER } from "./program";
 import {
-  allPlan, curZones, DIST_M, distMi, fitBasis, goalRace, hms, isDist, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
+  allPlan, clearedRun, curZones, DIST_M, distMi, fitBasis, goalRace, hms, isDist, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
   RUN_TYPE, runFitness, setRun, shiftRun, stepTxt, zoneTxt,
 } from "./run";
 import { allItems, liftEdit, liftKey, plannedKind, prefill, prefillText, PRIORITY, schemeTarget, sessionFor } from "./training";
@@ -435,18 +435,20 @@ export function applyChanges(store: Store, today: string, changes: Change[], lab
 }
 
 /* Puts back what a change replaced. Merging never treats a missing value as a delete, so each old value is
- * written as a new edit: null where there was nothing ({cleared} for a lift adjustment), and a day that was added is
- * marked removed.
+ * written as a new edit: null where there was nothing ({cleared} for a run edit or a lift adjustment), and a day that
+ * was added is marked removed.
  * Refuses when something it touched has changed since (another edit, or another device). */
 export function undoChanges(store: Store, u: Undo): { ok: true } | { ok: false; error: string } {
   if (u.patch.some((p) => !Sync.same(clone(read(store.db, p)), p.after))) return { ok: false, error: "The plan has changed since then, so it can't be undone." };
   store.update((db) => {
     const ts = Sync.stamp(db);
-    for (const p of u.patch) {
+    const isRun = (p: Patch) => p.field === "runPlan"; // last: what a cleared run says depends on the plan under it
+    for (const p of [...u.patch.filter((x) => !isRun(x)), ...u.patch.filter(isRun)]) {
       let value = clone(p.before) as any;
       if (p.field === "programs") value = { ...(value ?? { ...(clone(p.after) as object), removed: true }), ts };
       else if (p.field === "split") value = { ...value, ts };
       else if (p.field === "liftPlan") value = value ? { ...value, ts } : { cleared: true, ts }; // dated, so an old copy elsewhere can't bring it back
+      else if (isRun(p)) value = value && !value.cleared ? { ...value, ts } : clearedRun(db, p.key!, ts); // the same
       write(db, p.field, p.key, value === undefined ? null : value);
     }
     if (u.suggestion) answerSuggestion(db, u.suggestion, "open");

@@ -1,6 +1,7 @@
 // Plan edits: which ones are allowed, what the before and after lines say, and that undoing one sticks on every device.
 import { describe, expect, test } from "vitest";
 import type { Store } from "../src/data/store";
+import { Sync } from "../src/data/sync";
 import type { Change, ChatMessage, Doc } from "../src/data/types";
 import { applyChanges, planChanges, undoChanges, type Undo } from "../src/domain/changes";
 import { runAction } from "../src/domain/coach";
@@ -111,6 +112,66 @@ describe("a lift adjustment that was undone", () => {
     const stale = clone(phone.db);
     now(phone, "remove_training_day", { day: "arms" });
     for (const db of [merge(null, phone.db, stale), merge(null, stale, phone.db)]) expect(suggestedKind(db, TUE)).toBe("push");
+  });
+});
+
+describe("a run edit that was undone", () => {
+  const both = (base: Doc | null, a: Doc, b: Doc) => [merge(base, a, b), merge(base, b, a)];
+  const SHORTER: Change[] = [{ op: "run", date: WED, edit: { mi: 3 } }];
+  test("stays undone against a stale copy that still has it, from either side, with or without a base", () => {
+    const phone = fresh(), normal = clone(planFor(phone.db, WED)), undo = apply(phone, SHORTER), stale = clone(phone.db);
+    expect(planFor(phone.db, WED)!.mi).toBe(3);
+    expect(undoChanges(phone, undo)).toEqual({ ok: true });
+    expect(phone.db.runPlan[WED]).toEqual({ cleared: true, ts: expect.any(Number) });
+    expect(planFor(phone.db, WED)).toEqual(normal);
+    stale.memory.push("saved later");
+    stale.meta.updated = phone.db.meta.updated + 60_000;
+    for (const db of [...both(null, phone.db, stale), ...both(stale, phone.db, stale)]) expect(planFor(db, WED)).toEqual(normal);
+  });
+  test("one an older build wrote, without a time, doesn't come back either", () => {
+    const phone = fresh(), stale = clone(phone.db);
+    stale.runPlan[WED] = { type: "easy", mi: 3, note: "" };
+    undoChanges(phone, apply(phone, SHORTER));
+    for (const db of both(null, phone.db, stale)) expect(planFor(db, WED)!.mi).toBe(5);
+  });
+  test("a moved run goes back on both days, and the empty one reads as empty on an older build", () => {
+    const phone = fresh(), undo = apply(phone, [{ op: "run", date: WED, moveTo: THU }]), stale = clone(phone.db);
+    undoChanges(phone, undo);
+    expect(phone.db.runPlan[THU]).toMatchObject({ cleared: true, removed: true });
+    for (const db of both(null, phone.db, stale)) expect(types(db, MON)).toEqual(["-", "-", "tempo", "-", "easy", "long", "-"]);
+  });
+  test("undoing a second edit restores the first one, which then beats the second", () => {
+    const phone = fresh();
+    apply(phone, [{ op: "run", date: WED, edit: { mi: 4 } }]);
+    const undo = apply(phone, SHORTER), stale = clone(phone.db);
+    undoChanges(phone, undo);
+    for (const db of both(null, phone.db, stale)) expect(planFor(db, WED)!.mi).toBe(4);
+  });
+  test("in a tie the undo wins, and a later edit beats an old undo", () => {
+    const phone = fresh();
+    undoChanges(phone, apply(phone, SHORTER));
+    const tie = clone(phone.db), old = clone(phone.db);
+    tie.runPlan[WED] = { type: "easy", mi: 3, note: "", ts: phone.db.runPlan[WED]!.ts };
+    for (const db of both(null, phone.db, tie)) expect(planFor(db, WED)!.mi).toBe(5);
+    apply(phone, [{ op: "run", date: WED, edit: { mi: 6 } }]);
+    for (const db of both(null, phone.db, old)) expect(planFor(db, WED)!.mi).toBe(6);
+  });
+  test("edits a rebuilt plan dropped stay dropped", () => {
+    const phone = fresh();
+    apply(phone, [{ op: "run", date: WED, edit: { mi: 3, note: "old edit" } }]);
+    const stale = clone(phone.db);
+    apply(phone, [{ op: "rebuild", input: { weeklyMi: 22 } }]);
+    const rebuilt = clone(planFor(phone.db, WED));
+    for (const db of both(null, phone.db, stale)) expect(db.runPlan[WED]).toMatchObject({ cleared: true });
+    expect(rebuilt?.note).not.toBe("old edit");
+  });
+  test("a backup still restores an edit that was undone since, and never takes one away", () => {
+    const store = fresh(), undo = apply(store, SHORTER), edited = clone(store.db);
+    undoChanges(store, undo);
+    const cleared = clone(store.db);
+    expect(planFor(Sync.importBackup(store.db, edited), WED)!.mi).toBe(3);
+    apply(store, [{ op: "run", date: WED, edit: { mi: 6 } }]);
+    expect(planFor(Sync.importBackup(store.db, cleared), WED)!.mi).toBe(6);
   });
 });
 
@@ -241,6 +302,50 @@ describe("does his message order this change now?", () => {
     // not a distance
     ["Add a 5K race on February 6 now", "edit_race", { name: "Winter 5K", date: "2027-02-06", dist: "see my notes" }], ["Add a 10K race on February 6 now", "edit_race", { name: "Winter", date: "2027-02-06", dist: "10K, call 555" }],
   ])("\"%s\" doesn't cover %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(false); });
+  const cal = (day_type: string, calories = 1800, more = {}) => ({ day_type, calories, ...more });
+  test.each<[string, any, boolean]>([
+    ["Just set my rest day calories to 1800", cal("rest"), true],
+    ["Just set my rest day calories to 1800", cal("both"), false],
+    ["Just set my rest day calories to 1800", { calories: 1800 }, false], // no day type given means both
+    ["Just set my rest day calories to 1800", cal("train"), false],
+    ["Just set my training day calories to 2400", cal("train", 2400), true],
+    ["Just set my training day calories to 2400", cal("both", 2400), false],
+    ["Just set my training day calories to 2400", cal("rest", 2400), false],
+    ["Set my training calories to 2400 now", cal("both", 2400), false],
+    ["Set calories to 1800 on my days off now", cal("both"), false],
+    ["Set my non-training day calories to 1800 now", cal("train"), false],
+    ["On rest days, set calories to 1800 and protein to 200 now", cal("rest", 1800, { protein: 200 }), true],
+    ["On rest days, set calories to 1800 and protein to 200 now", cal("both", 1800, { protein: 200 }), false],
+    ["Set training day calories to 2400 and rest day protein to 180 now", cal("both", 2400, { protein: 180 }), false],
+    ["Just set my rest day steps to 12000", { steps: 12000 }, false], // the step goal is for every day
+    // both when he says both, or says neither
+    ["Set my calories to 2000 now", cal("both", 2000), true],
+    ["Set calories to 2000 on training and rest days now", cal("both", 2000), true],
+    ["Set calories to 2000 on rest days and training days now", cal("both", 2000), true],
+    ["Set my calories to 2000 every day, do it now", cal("both", 2000), true],
+    ["Set my rest day calories to 1800 and my steps to 12000 now", cal("rest", 1800, { steps: 12000 }), true],
+  ])("\"%s\" with set_targets %j: %s", (said, input, ok) => { expect(may(said, "set_targets", input)).toBe(ok); });
+  test("the wrong kind of day becomes a card through the Coach, and nothing changes", () => {
+    const store = fresh(), before = [targetsFor(store.db, "train"), targetsFor(store.db, "rest")], input = cal("both");
+    const r = runAction(store, MON, { tool: "set_targets", input: { ...input, apply_now: may("Just set my rest day calories to 1800", "set_targets", input, store.db) } });
+    expect(r.status).toBe("suggested");
+    expect([targetsFor(store.db, "train"), targetsFor(store.db, "rest")]).toEqual(before);
+  });
+  const name = (day: string, to: string) => ({ day, name: to });
+  const TWO = "Just rename Push to Upper and Pull to Back";
+  test.each<[string | string[], any, boolean]>([
+    [TWO, name("Push", "Upper"), true], [TWO, name("Pull", "Back"), true],
+    [TWO, name("Push", "Back"), false], [TWO, name("Pull", "Upper"), false],
+    ["Just rename Push to Upper, Pull to Back", name("Pull", "Back"), true], ["Just rename Push to Upper, Pull to Back", name("Push", "Back"), false],
+    ["Just rename my push day to Upper, then pull day to Back", name("Pull", "Back"), true],
+    ["Go ahead and call push day Upper", name("Push", "Upper"), true], ["Change the name of Push to Upper now", name("Push", "Upper"), true], ["Change Push's name to \"Upper\" now", name("Push", "Upper"), true],
+    ["Rename shoulders and arms to Delts now", name("arms", "Delts"), true], ["Rename pull to back and biceps now", name("Pull", "Back & Biceps"), true],
+    ["Rename pull to back and biceps now", name("Pull", "Back"), false], ["Rename Push to Upper Body now", name("Push", "Upper"), false],
+    ["Move Pull to Friday and rename Push to Upper now", name("Pull", "Friday"), false],
+    [["Should I rename Push to Upper?", "I can rename Push to Upper for you.", "yes, do it"], name("Push", "Upper"), true],
+    [["Should I rename Push to Upper?", "I can rename Push to Upper and Pull to Back.", "yes, do it"], name("Push", "Back"), false],
+    [["What is my Push day called?", "It is called Push.", "Rename it to Upper now"], name("Push", "Upper"), true],
+  ])("%j with rename_training_day %j: %s", (said, input, ok) => { expect(may(said, "rename_training_day", input)).toBe(ok); });
   test("the stored exercises of a day he removed are only replaced from a card", () => {
     const store = fresh();
     now(store, "remove_training_day", { day: "arms" });

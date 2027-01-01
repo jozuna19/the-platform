@@ -98,7 +98,12 @@ export interface PlannedRun { d: string; type: RunType; mi: number; note: string
   /* a past generated run from before a split change: still shown, though its weekday is no longer a run day */
   kept?: boolean }
 /* a removed run he skipped keeps what it was (type, mi, note, steps), so the plan can still adapt to the miss */
-export type PlanEdit = { removed: true; skipped?: true; movedTo?: string; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | { removed?: false; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | null;
+export type RemovedRun = { removed: true; skipped?: true; movedTo?: string; type?: RunType; mi?: number; note?: string; steps?: Step[] | null; ts?: number };
+export type EditedRun = { removed?: false; type?: RunType; mi?: number; note?: string; steps?: Step[] | null; ts?: number };
+/* an edit that was taken back. The record stays, with its time, so an old copy on another device can't bring the edit
+ * back. removed: the plan has no run of its own that day, which is all an older build understands of it. */
+export type ClearedRun = { cleared: true; ts: number; removed?: true };
+export type PlanEdit = RemovedRun | EditedRun | ClearedRun | null;
 export interface Race { d: string; name: string; where?: string; dist?: string; goal?: boolean; done?: boolean; result?: string; removed?: boolean }
 export interface RunProfile {
   goalRace?: string; goalSec?: number | null;

@@ -1,7 +1,8 @@
 /* Run coach: fitness (VDOT from a real result), the generated plan, race list, Strava mirror,
  * readiness and shoes. Ported from the classic app. */
-import type { Activity, Doc, Health, PlanEdit, PlannedRun, Race, RunProfile, RunType, Shoe, Step, Strava } from "../data/types";
+import type { Activity, ClearedRun, Doc, EditedRun, Health, PlannedRun, Race, RemovedRun, RunProfile, RunType, Shoe, Step, Strava } from "../data/types";
 import type { Store } from "../data/store";
+import { Sync } from "../data/sync";
 import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf } from "./dates";
 import { isSplitRunDow, runRoles, splitDay, splitRunDays, splitRunSchedule } from "./program";
 import { chosenKind } from "./training";
@@ -165,10 +166,15 @@ export const RUN_TYPE: Record<RunType, { n: string; pace: string }> = {
   shake: { n: "Shakeout", pace: "very easy" },
 };
 
+/* his edit of a date's run; one that was taken back is none at all */
+export function runEdit(db: Doc, k: string): RemovedRun | EditedRun | null {
+  const o = db.runPlan?.[k];
+  return !o || "cleared" in o ? null : o;
+}
 /* May this generated run be shown? A race has its own date, a run he edited by hand is his call, and a past
  * run from before a split change stays as history. Anything else needs a split run day, so a plan built from
  * older run-day picks can't put a run on Push day. */
-const allowed = (db: Doc, p: PlannedRun) => p.type === "race" || !!p.kept || !!db.runPlan?.[p.d] || isSplitRunDow(db, dowOf(p.d));
+const allowed = (db: Doc, p: PlannedRun) => p.type === "race" || !!p.kept || !!runEdit(db, p.d) || isSplitRunDow(db, dowOf(p.d));
 /* the generated plan as the stored split allows it */
 function generatedPlan(db: Doc): PlannedRun[] {
   return (db.genPlan || []).filter((p) => allowed(db, p));
@@ -185,7 +191,7 @@ export function basePlan(db: Doc): PlannedRun[] {
 }
 export function planFor(db: Doc, k: string): PlannedRun | null {
   const base = basePlan(db).find((p) => p.d === k); // a generated run the split doesn't allow isn't in here
-  const o = db.runPlan?.[k];
+  const o = runEdit(db, k);
   if (!o) return base || null;
   if (o.removed) return null;
   return {
@@ -199,12 +205,12 @@ export function planFor(db: Doc, k: string): PlannedRun | null {
  * the split's own lift doesn't cancel the run; picking a different day type does. */
 export function splitRun(db: Doc, k: string): RunType | null {
   const day = splitDay(db, dowOf(k)), chosen = chosenKind(db, k);
-  if (!day.run || (chosen && chosen !== day.lift) || planFor(db, k) || db.runPlan?.[k]) return null;
+  if (!day.run || (chosen && chosen !== day.lift) || planFor(db, k) || runEdit(db, k)) return null;
   const last = basePlan(db).at(-1)?.d;
   return !last || k > last ? day.run : null;
 }
 export function allPlan(db: Doc): PlannedRun[] {
-  const dates = new Set([...basePlan(db).map((p) => p.d), ...Object.keys(db.runPlan || {}).filter((d) => db.runPlan[d])]);
+  const dates = new Set([...basePlan(db).map((p) => p.d), ...Object.keys(db.runPlan || {}).filter((d) => runEdit(db, d))]);
   return [...dates].sort().map((d) => planFor(db, d)).filter((p): p is PlannedRun => !!p);
 }
 export function planSpan(db: Doc) {
@@ -221,20 +227,24 @@ export function planPhase(db: Doc, w: number): string {
   }
   return w < 1 ? "Pre-season" : w <= 3 ? "Base" : w <= 6 ? "Race tune-ups" : w <= 8 ? "Peak" : w <= 9 ? "Taper" : "Race week";
 }
-/* The next three write to the document only; editPlan and moveRun below also save it. */
-export function setRun(db: Doc, d: string, change: PlanEdit) {
+/* What an edit becomes when it is taken back. Call it once the plan under it is what it will be. */
+export const clearedRun = (db: Doc, d: string, ts: number): ClearedRun => ({ cleared: true, ts, ...(basePlan(db).some((p) => p.d === d) ? {} : { removed: true as const }) });
+/* The next three write to the document only; editPlan and moveRun below also save it. Every edit is dated, so the
+ * later of two wins when devices merge (sync.js). */
+export function setRun(db: Doc, d: string, change: RemovedRun | EditedRun | null) {
   db.runPlan ||= {};
-  const cur = planFor(db, d);
+  const cur = planFor(db, d), ts = Sync.stamp(db);
   if (change === null || change.removed) {
     // a skipped run keeps what it was: for a run of his own, or an edited one, nothing else remembers it
     const was = change?.skipped && cur ? { type: cur.type, mi: cur.mi, note: cur.note, steps: copySteps(cur.steps) } : {};
-    db.runPlan[d] = { ...change, ...was, removed: true };
+    db.runPlan[d] = { ...change, ...was, removed: true, ts };
     return;
   }
-  const edit: Exclude<PlanEdit, null | { removed: true }> = {
+  const edit: EditedRun = {
     type: change.type || cur?.type || "easy",
     mi: change.mi != null ? +change.mi : cur?.mi || 3,
     note: change.note != null ? String(change.note) : cur?.note || "",
+    ts,
   };
   if (change.steps !== undefined) edit.steps = change.steps;
   db.runPlan[d] = edit;
@@ -254,12 +264,12 @@ export function shiftRun(db: Doc, from: string, to: string, change: { type?: Run
 /* Did this day's run get here by hand: moved from another day, added, or made another kind of run? Fewer miles or
  * a new note on a run that was already here isn't that. */
 export function wasMoved(db: Doc, k: string): boolean {
-  const o = db.runPlan?.[k];
+  const o = runEdit(db, k);
   if (!o || o.removed) return false;
   const base = basePlan(db).find((p) => p.d === k);
   return !base || (!!o.type && o.type !== base.type);
 }
-export const editPlan = (store: Store, d: string, change: PlanEdit) => store.update((db) => setRun(db, d, change));
+export const editPlan = (store: Store, d: string, change: RemovedRun | EditedRun | null) => store.update((db) => setRun(db, d, change));
 /* shiftRun, saved. False when that can't be done. */
 export function moveRun(store: Store, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}): boolean {
   let moved = false;
@@ -529,13 +539,13 @@ const isQuality = (t: RunType) => t === "tempo" || t === "interval";
 export function refitPlan(db: Doc, strava: Strava, today: string): PlannedRun[] | null {
   const gen = db.genPlan;
   if (!gen?.length) return gen;
-  const stays = (p: PlannedRun) => p.d < today || p.type === "race" || !!db.runPlan?.[p.d] || (p.d === today && !!planDone(strava, p));
+  const stays = (p: PlannedRun) => p.d < today || p.type === "race" || !!runEdit(db, p.d) || (p.d === today && !!planDone(strava, p));
   const kept = gen.filter(stays), moving = gen.filter((p) => !stays(p));
   const fresh = db.runProfile ? genRunPlan(db, strava, today, db.runProfile) : [];
   const freshOn = new Map(fresh.filter((p) => p.type !== "race").map((p) => [p.d, p]));
   const last = [...gen, ...fresh].reduce((a, p) => (p.d > a ? p.d : a), today);
   const taken = new Set(kept.filter((p) => p.d >= today).map((p) => p.d));
-  for (const d of Object.keys(db.runPlan || {})) if (db.runPlan[d] && d >= today) taken.add(d);
+  for (const d of Object.keys(db.runPlan || {})) if (d >= today && runEdit(db, d)) taken.add(d);
   const raceDays = new Set([...kept, ...fresh].filter((p) => p.type === "race" && p.d >= today).map((p) => p.d));
   const roles = splitRunDays(db), out = [...kept];
   for (let monday = mondayOf(today); monday <= last; monday = addDays(monday, 7)) {
@@ -589,7 +599,8 @@ export function regenerate(db: Doc, strava: Strava, today: string) {
   if (!db.runProfile) return 0;
   alignProfileToSplit(db);
   db.genPlan = genRunPlan(db, strava, today, db.runProfile);
-  Object.keys(db.runPlan || {}).forEach((d) => { if (d >= today) db.runPlan[d] = null; });
+  const ts = Sync.stamp(db);
+  for (const d of Object.keys(db.runPlan || {})) if (d >= today && runEdit(db, d)) db.runPlan[d] = clearedRun(db, d, ts);
   // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and a red
   // recovery can be asked about again for the new plan
   if (db.readyApplied?.[today]) db.readyApplied[today] = null;

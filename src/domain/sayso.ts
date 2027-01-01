@@ -77,11 +77,15 @@ function saidExercise(s: Said, name: unknown): boolean {
 }
 
 /* ---------- which of his words go with which thing ---------- */
-/* The message in parts: at commas, sentence ends and "and", but not inside a day's own name. */
-function parts(s: Said): Said[] {
+/* his words with each lift day's own "and" written "&", so splitting at "and" keeps the name whole */
+function joinNames(s: Said): string {
   let t = s.t;
   for (const k of liftDays(s.live)) { const n = s.live.programs[k].name.toLowerCase(); if (/ and | & /.test(n)) t = t.split(n.replace(/ & /g, " and ")).join(n.replace(/ and /g, " & ")); }
-  return t.split(/[!?;,\n]+|\.(?=\s|$)|\b(?:and|then|but)\b/).map((x) => ({ ...s, t: x.trim() })).filter((x) => x.t);
+  return t;
+}
+/* The message in parts: at commas, sentence ends and "and", but not inside a day's own name. */
+function parts(s: Said): Said[] {
+  return joinNames(s).split(/[!?;,\n]+|\.(?=\s|$)|\b(?:and|then|but)\b/).map((x) => ({ ...s, t: x.trim() })).filter((x) => x.t);
 }
 /* The parts about one thing: where it is named, and what follows until another one is. Null when a part names both,
  * since then a value in it could belong to either. */
@@ -227,13 +231,60 @@ const TARGETS: ["cal" | "p" | "c" | "f" | "fib", RegExp, RegExp][] = [
   ["cal", /\b(calories?|cals?|kcal)\b/, /^(kcal|calories|cals?)$/], ["p", /\bprotein\b/, /^(g|grams?)$/], ["c", /\bcarbs?\b/, /^(g|grams?)$/], ["f", /\bfats?\b/, /^(g|grams?)$/], ["fib", /\bfib(er|re)\b/, /^(g|grams?)$/],
 ];
 const STEPS = /\bsteps?\b/;
-function coversTargets(s: Said, c: Extract<Change, { op: "targets" }>): boolean {
+/* which kind of day his words are about: "rest day calories", "on training days", "every day" */
+type DayType = "train" | "rest";
+const TRAIN_WORD = "(?:train|training|lift|lifting|workout)", EITHER_WORD = "(?:train|training|lift|lifting|workout|rest|off)";
+const DAY_TYPE: Record<DayType, RegExp> = {
+  train: new RegExp("\\b(?:" + TRAIN_WORD + "|run|running|gym) days?\\b|\\b" + TRAIN_WORD + " (?:calories|cals?|kcal|protein|carbs?|fats?|fib(?:er|re)|macros?|targets?|steps?)\\b|\\b(?:on|for) (?:training|lifting)\\b"),
+  rest: /(?<!\bthe )\brest\b|\b(?:rest|off|recovery) days?\b|\bdays? off\b/,
+};
+const dayTypes = (p: Said): DayType[] => (["train", "rest"] as const).filter((d) => has(p, DAY_TYPE[d]) || has(p, /\b(?:both|all|every) days?\b/));
+/* "non-training days" are rest days, and "training and rest days" is one phrase, not two parts */
+const dayWords = (t: string) => t.replace(new RegExp("\\bnon[- ]?" + TRAIN_WORD + "\\b", "g"), "rest")
+  .replace(new RegExp("\\b(" + EITHER_WORD + ")(?: days?)? (?:and|or) (?=(?:on |my |the )*" + EITHER_WORD + "\\b)", "g"), "$1 days & ");
+/* The kinds of day one target is for: where it is named, else in an opening "on rest days", else (not for steps, which
+ * have no kind of day) anywhere he says one. Null when that could be either. */
+function targetDays(s: Said, its: Said | null, re: RegExp): DayType[] | null {
+  const own = its ? dayTypes(its) : [], all = parts(s);
+  if (own.length) return own;
+  for (const some of [all.filter((p) => has(p, /^(?:(?:just|only) )*(?:on|for)\b/)), re === STEPS ? [] : all]) {
+    const said = some.map(dayTypes).filter((x) => x.length);
+    if (said.length) return said.every((x) => x.join() === said[0].join()) ? said[0] : null;
+  }
+  return [];
+}
+function coversTargets(said: Said, c: Extract<Change, { op: "targets" }>): boolean {
+  const s = { ...said, t: dayWords(said.t) };
   const words = [STEPS, ...TARGETS.map((x) => x[1])], its = (re: RegExp) => about(s, (p) => has(p, re), (p) => words.some((w) => w !== re && has(p, w)));
   const days = (["train", "rest"] as const).filter((d) => c[d]);
   // one kind of day only when he said which; both when he didn't
   if (days.length === 1 && !has(s, days[0] === "rest" ? /\brest\b/ : /\b(train|training|lift|lifting|workout) days?\b/)) return false;
-  return (c.steps == null || saidAmount(its(STEPS), c.steps, [stepGoal(s.db)], /^steps?$/))
-    && TARGETS.every(([key, re, units]) => days.every((d) => c[d]![key] == null || saidAmount(its(re), c[d]![key], days.map((x) => targetsFor(s.db, x)[key]), units)));
+  // a target he gave for one kind of day changes on that kind only; the step goal is for every day
+  const only = (re: RegExp, on: readonly DayType[]) => { const t = targetDays(s, its(re), re); return !!t && (t.length !== 1 || (on.length === 1 && on[0] === t[0])); };
+  return (c.steps == null || (only(STEPS, ["train", "rest"]) && saidAmount(its(STEPS), c.steps, [stepGoal(s.db)], /^steps?$/)))
+    && TARGETS.every(([key, re, units]) => days.every((d) => c[d]![key] == null)
+      || (only(re, days) && days.every((d) => c[d]![key] == null || saidAmount(its(re), c[d]![key], days.map((x) => targetsFor(s.db, x)[key]), units))));
+}
+/* Is this day given this name in one clause of its own? "Rename Push to Upper and Pull to Back" is two renames, and
+ * neither is Push to Back. The new name has to be all of what he said: "Back and Biceps" isn't Back. */
+function coversRename(s: Said, c: Extract<Change, { op: "renameDay" }>): boolean {
+  const either = (x: string[]) => "(?:" + [...new Set(x)].filter(Boolean).sort((a, b) => b.length - a.length).join("|") + ")", days = liftDays(s.live);
+  const called = plain(c.name).split(" ").filter(Boolean).map((w) => (w === "and" ? "(?:and|&)" : w)).join("\\W+");
+  if (!called) return false;
+  const day = either(dayNames(s, c.id)), any = either(days.flatMap((k) => dayNames(s, k))), my = "(?:my |the )?", to = " (?:to|as|into) ";
+  const end = "(?: days?)?(?: (?:please|rocky|thanks|today|instead|for (?:me|you)|(?:in|on) (?:my|your|the) (?:weekly split|split|week|program|plan|app)|" + NOW + "))*$";
+  const verb = "\\b(?:rename|call|name(?: of)?) ", one = days.filter((k) => saidDay(s, k));
+  const own = new RegExp(verb + my + day + "(?: days?)?(?:" + to + "| )" + called + end + "|\\b(?:change|set|switch|make|update) " + my + day + "(?: days?)?(?:'s)? name" + to + called + end);
+  const next = new RegExp("^(?:also )?" + my + day + "(?: days?)?" + to + called + end), another = new RegExp("^(?:also )?" + my + any + "(?: days?)?" + to);
+  const it = new RegExp(verb + "(?:it|that|this)(?: day)?(?:" + to + "| )" + called + end); // the only day he talks about
+  // "and" starts a new clause before another order or another "<day> to"; otherwise it is part of a name
+  const cut = new RegExp("[.!?;,\\n]+|\\b(?:and|then|but)\\b(?= (?:(?:then|just|please|also) )*(?:(?:call|name|" + VERB + ")\\b|" + my + any + "(?: days?)?" + to + "))");
+  let renaming = false;
+  return joinNames(s).replace(/["“”*`]|(?<!\w)'|'(?!\w)/g, " ").split(cut).some((raw) => {
+    const t = raw.replace(/\s+/g, " ").trim(), elided = renaming && another.test(t);
+    if (t) renaming = elided || /\b(?:rename|call|name)\b/.test(t);
+    return own.test(t) || (elided && next.test(t)) || (one.length === 1 && one[0] === c.id && it.test(t));
+  });
 }
 function coversRebuild(s: Said, x: Extract<Change, { op: "rebuild" }>["input"]): boolean {
   const p = s.db.runProfile, only = (re: RegExp, not: RegExp) => { const t = parts(s).filter((q) => has(q, re) && !has(q, not)).map((q) => q.t).join(" ; "); return t ? { ...s, t } : null; };
@@ -283,7 +334,7 @@ function covers(s: Said, changes: Change[]): boolean {
       case "targets": return coversTargets(s, c);
       // "remove Pull day", never "remove pull-ups", "drop a set on Pull day" or "cut my pull day weights"
       case "removeDay": return removes(about(s, (p) => saidDay(p, c.id), (p) => liftDays(s.live).some((k) => k !== c.id && saidDay(p, k))), dayNames(s, c.id));
-      case "renameDay": return has(s, /\b(rename|call|name)\b/) && saidDay(s, c.id) && saidName(s, c.name);
+      case "renameDay": return coversRename(s, c);
       case "program": return c.edits.length > 0 && c.edits.every((e) => coversExercise(s, c.id, e));
       case "run": return coversRun(s, c);
       case "rebuild": return coversRebuild(s, c.input);
