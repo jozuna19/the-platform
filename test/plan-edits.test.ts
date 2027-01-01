@@ -6,6 +6,7 @@ import { applyChanges, planChanges, undoChanges, type Undo } from "../src/domain
 import { runAction } from "../src/domain/coach";
 import { next7Days } from "../src/domain/coachPlan";
 import { addDays } from "../src/domain/dates";
+import { targetsFor } from "../src/domain/food";
 import { DAY_KINDS, liftDays, programItems } from "../src/domain/program";
 import { moveRun, planFor } from "../src/domain/run";
 import { mayApply, saysNow } from "../src/domain/sayso";
@@ -120,9 +121,9 @@ describe("does his message order this change now?", () => {
   ])("\"%s\" is no order", (text) => { expect(saysNow(text)).toBe(false); });
   test.each(["Do it", "Change my steps to 12,000 now", "Ok Rocky, apply it please", "Could you swap them right now?", "I'm 231 today. Skip Friday's run, do it now"])("\"%s\" is one", (text) => { expect(saysNow(text)).toBe(true); });
 
-  const may = (said: string | string[], tool: string, input: any, db = fresh().db) => {
+  const may = (said: string | string[], tool: string, input: any, db = fresh().db, before = db) => {
     const list = ([] as string[]).concat(said);
-    return mayApply(db, MON, list.map((content, i): ChatMessage => ({ role: (list.length - 1 - i) % 2 ? "assistant" : "user", content, ts: i + 1 })), tool, input);
+    return mayApply(db, before, MON, list.map((content, i): ChatMessage => ({ role: (list.length - 1 - i) % 2 ? "assistant" : "user", content, ts: i + 1 })), tool, input);
   };
   const STEPS = { steps: 12000 }, TO_THU = { changes: [{ weekday: "Wed", run: "none" }, { weekday: "Thu", run: "quality" }] };
   test("only the change he names skips the card", () => {
@@ -151,11 +152,42 @@ describe("does his message order this change now?", () => {
     expect(may(talk, "remove_training_day", { day: "Pull" })).toBe(false);
     expect(may("yes", "remove_training_day", { day: "Pull" })).toBe(false);
   });
-  test("\"do it\" accepts the card that is waiting", () => {
-    const store = fresh();
-    expect(may("do it now", "remove_training_day", { day: "Pull" }, store.db)).toBe(false);
+  test("\"do it\" accepts a card that was waiting when he said it, not one made since", () => {
+    const store = fresh(), before = clone(store.db);
     runAction(store, MON, { tool: "remove_training_day", input: { day: "Pull" } });
+    expect(may("do it now", "remove_training_day", { day: "Pull" }, store.db, before)).toBe(false);
     expect(may("do it now", "remove_training_day", { day: "Pull" }, store.db)).toBe(true);
+  });
+  const set = (exercise: string, change: object, day = "Push") => ["edit_program", { day, changes: [{ action: "set", exercise, ...change }] }] as const;
+  const RACE = "Atlanta Marathon Weekend";
+  test.each<[string, string, any, any]>([
+    ["Set my steps to 12,000, do it now", "set_targets", { steps: 12000 }, { steps: 20000 }],
+    ["Set my steps to 12k now", "set_targets", { steps: 12000 }, { steps: 12 }],
+    ["Change calories to 2200 and protein to 210 now", "set_targets", { calories: 2200, protein: 210 }, { calories: 1200, protein: 210 }],
+    ["Set bench to 205 now", ...set("Bench", { weight: 205 }), { day: "Push", changes: [{ action: "set", exercise: "Bench", weight: 305 }] }],
+    ["Change bench to 5 sets of 5 now", ...set("Bench", { sets: 5, reps: 5 }), { day: "Push", changes: [{ action: "set", exercise: "Bench", sets: 5, reps: 5, weight: 250 }] }],
+    ["Change bench to 5 sets now", ...set("Bench", { sets: 5 }), { day: "Push", changes: [{ action: "set", exercise: "Bench", sets: 5, reps: 20 }] }],
+    ["Change Friday's run to 3 miles now", "edit_run", { date: FRI, miles: 3 }, { date: FRI, miles: 13 }],
+    ["Change Friday's run to 3 miles now", "edit_plan", { changes: [{ date: FRI, mi: 3 }] }, { changes: [{ date: FRI, mi: 3, type: "interval" }] }],
+    ["Change Friday's run to 3 miles now", "edit_run", { date: FRI, miles: 3, type: "easy" }, { date: addDays(FRI, 14), miles: 3 }],
+    ["Move my quality run to Thursday now", "move_run", { from: WED, to: THU }, { from: FRI, to: THU }],
+    ["Move my quality run to Thursday now", "move_run", { from: WED, to: THU }, { from: addDays(WED, 7), to: THU }],
+    ["Skip my long run now", "skip_run", { date: SAT }, { date: addDays(SAT, 7) }],
+    ["Move my quality run to Thursday now", "edit_split", TO_THU, { changes: [{ weekday: "Wed", run: "none" }, { weekday: "Thu", run: "long" }] }],
+    ["Rebuild my plan at 24 miles a week now", "rebuild_plan", { weeklyMi: 24 }, { weeklyMi: 60 }],
+    ["Rebuild my plan for a 4:30 goal now", "rebuild_plan", { goalTime: "4:30:00" }, { goalTime: "3:00:00" }],
+    ["Add a 10K race on February 6 now", "edit_race", { name: "Winter 10K", date: "2027-02-06", dist: "10K" }, { name: "Winter 10K", date: "2027-02-20", dist: "10K" }],
+    ["Change the Atlanta goal now", "edit_race", { name: RACE, goal: false }, { name: RACE, goal: false, date: "2027-03-14" }],
+  ])("\"%s\": %s takes the values he gave, not others", (said, tool, his, other) => {
+    expect(may(said, tool, his)).toBe(true);
+    expect(may(said, tool, other)).toBe(false);
+  });
+  test("\"10 more\" is measured from what he had when he wrote, so it can't be applied twice", () => {
+    const store = fresh(), before = clone(store.db), had = targetsFor(before, "train").p, said = "Raise my protein by 10 now";
+    expect(targetsFor(before, "rest").p).not.toBe(had + 20);
+    expect(may(said, "set_targets", { protein: had + 10 }, store.db, before)).toBe(true);
+    now(store, "set_targets", { protein: had + 10 });
+    expect(may(said, "set_targets", { protein: had + 20 }, store.db, before)).toBe(false);
   });
   test("input it can't read is a card, not a crash", () => {
     for (const input of [null, {}, { changes: "x" }, { changes: [null] }, { day: 5 }]) for (const tool of ["edit_split", "edit_program", "edit_plan", "remove_training_day", "edit_race", "move_run", "nope"]) expect(may("Do it now", tool, input)).toBe(false);

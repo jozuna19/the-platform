@@ -284,10 +284,11 @@ export async function chatTurn(store: Store, day: string, opts: { tone?: string;
   const turn: ChatTurn = { ok: true, notes: [], felt: false, undos: [], suggested: false };
   const messages = chatHistory(store.db.chat);
   const unsaid: string[] = []; // what a Worker that doesn't wait for results may have got wrong
-  const chat = store.db.chat.slice(); // as it was when he sent this message
+  // as they were when he sent this message: what the model does from here on can't add to what he allowed
+  const chat = store.db.chat.slice(), before: Doc = JSON.parse(JSON.stringify(store.db));
   const act = async (asked: CoachAction) => {
     // the model may only skip the card for a change his own message orders (sayso.ts)
-    const may = !asked?.input?.apply_now || mayApply(store.db, day, chat, asked.tool, asked.input);
+    const may = !asked?.input?.apply_now || mayApply(store.db, before, day, chat, asked.tool, asked.input);
     const action = may ? asked : { ...asked, input: { ...asked.input, apply_now: false } };
     let r = runAction(store, day, action);
     if (r.once) { // this device couldn't store it: find out now whether the cloud has it, before anyone is told

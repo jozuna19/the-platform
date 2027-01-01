@@ -40,7 +40,7 @@ function weekday(x: unknown): number {
   const i = DOW_NAMES.findIndex((d) => d.toLowerCase() === String(x ?? "").trim().slice(0, 3).toLowerCase());
   return i < 0 ? bad("\"" + x + "\" isn't a weekday. Use Mon, Tue, Wed, Thu, Fri, Sat or Sun.") : i;
 }
-const ROLE_WORDS: Record<string, RunRole> = {
+export const ROLE_WORDS: Record<string, RunRole> = {
   quality: "quality", tempo: "quality", workout: "quality", interval: "quality", intervals: "quality", speed: "quality",
   easy: "easy", long: "long", none: "none", rest: "none", off: "none",
 };

@@ -200,6 +200,14 @@ describe("a conversation", () => {
     expect(results(asked[1])[0].content).toMatch(/^NOT APPLIED YET\./);
     expect(liftDays(store.db)).toContain("pull");
   });
+  test("nor by suggesting a card first and then calling it accepted: \"do it now\" came before that card", async () => {
+    const { store, asked } = talk((_req, n) => (n < 3 ? [call("x" + n, "remove_training_day", { day: "Pull", apply_now: n === 2 })] : [say("I suggested it.")]), undefined, "do it now");
+    const turn = await chatTurn(store, MON);
+    expect(results(asked[1])[0].content).toMatch(/^NOT APPLIED YET\./);
+    expect(results(asked[2])[0].content).toMatch(/^NOT APPLIED YET\./);
+    expect(turn.undos).toEqual([]);
+    expect(liftDays(store.db)).toContain("pull");
+  });
   test.each([
     "do it now", "Just change it", "apply it", "Move my run to Friday right now", "yes", "Yeah, go ahead", "add a shoulder day on Friday, don’t ask, just do it", "Make the change",
     "Can you move it to Friday right now?", "Ok, do it", "Swap bench for dips and move my run to Friday, do it now",
