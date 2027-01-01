@@ -113,6 +113,25 @@ describe("a lift adjustment that was undone", () => {
     now(phone, "remove_training_day", { day: "arms" });
     for (const db of [merge(null, phone.db, stale), merge(null, stale, phone.db)]) expect(suggestedKind(db, TUE)).toBe("push");
   });
+  test("a backup still restores an adjustment that was undone since, and never takes one away", () => {
+    const store = fresh(), undo = apply(store, ADJUST), adjusted = clone(store.db), lighter = plain(store.db);
+    undoChanges(store, undo);
+    const cleared = clone(store.db);
+    expect(plain(Sync.importBackup(store.db, adjusted))).toEqual(lighter);
+    apply(store, [{ op: "lift", date: TUE, kind: "pull" }]);
+    expect(suggestedKind(Sync.importBackup(store.db, cleared), TUE)).toBe("pull");
+  });
+  test("a backup from a device that undid its own adjustment later leaves this device's adjustment alone", () => {
+    const a = fresh(), b = fresh();
+    apply(a, [{ op: "lift", date: TUE, kind: "pull" }]);
+    undoChanges(b, apply(b, ADJUST));
+    const mine = clone(a.db.liftPlan[TUE]), file = clone(b.db);
+    file.liftPlan[TUE]!.ts = a.db.liftPlan[TUE]!.ts! + 60_000; // B's undo is the newer of the two
+    expect(file.liftPlan[TUE]).toMatchObject({ cleared: true });
+    const db = Sync.importBackup(a.db, file);
+    expect(db.liftPlan[TUE]).toEqual(mine);
+    expect(suggestedKind(db, TUE)).toBe("pull");
+  });
 });
 
 describe("a run edit that was undone", () => {

@@ -625,12 +625,12 @@ function importBackup(current,file){
   var mine=normalize(clone(current)), theirs=normalize(clone(file));
   var at=stamp(mine), deleted=mine.meta.deleted;
   /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync. So does
-   * a run edit. One the file only says was taken back stays out of the merge, where its time could beat an edit
-   * made here: restoring never removes. */
+   * a run edit or a lift adjustment. One the file only says was taken back stays out of the merge, where its time
+   * could beat one made here: restoring never removes. */
   ["split","programs","liftPlan","runPlan"].forEach(function(f){
     Object.keys(theirs[f]).forEach(function(k){
       var x=theirs[f][k];
-      if(f==="runPlan"&&isObj(x)&&x.cleared===true){ delete theirs[f][k]; return; }
+      if((f==="liftPlan"||f==="runPlan")&&isObj(x)&&x.cleared===true){ delete theirs[f][k]; return; }
       if(isObj(file)&&own(file[f],k)&&isObj(x)&&!same(x,mine[f][k])) x.ts=at;
     });
   });
