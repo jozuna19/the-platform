@@ -670,13 +670,17 @@ export function regenerate(db: Doc, strava: Strava, today: string, given: Given 
   prof.builtAt = Date.now();
   return fresh.length;
 }
-/* After the race calendar changed: the plan's coming race days follow it. `was` is the goal race before the change.
+/* After the race calendar changed: the plan's coming race days follow it. `before` is the document before the change.
  * A new date, distance or race for the goal builds the coming weeks again, from where his training is. Another race only
- * changes its own week and the runs next to it. Past runs and the runs he edited stay, except on a new race day. */
-export function followRaces(db: Doc, strava: Strava, today: string, was: Race | null) {
-  const gen = db.genPlan || [], prof = db.runProfile, all = racesAll(db), goal = goalRace(db, today);
-  if (!gen.some((p) => p.d >= today)) return;
+ * changes its own week and the runs next to it. Past runs and the runs he edited stay, except on a new race day.
+ * A plan that has run out is left alone until there is a race ahead that wasn't there before, such as one put off after
+ * its day: then the weeks to it are built. */
+export function followRaces(db: Doc, strava: Strava, today: string, before: Doc) {
+  const gen = db.genPlan || [], prof = db.runProfile, all = racesAll(db), goal = goalRace(db, today), was = goalRace(before, today);
   const samePlace = (a: Race, b: Race) => a.d === b.d && distMi(a.dist) === distMi(b.dist);
+  const over = !gen.some((p) => p.d >= today), known = upcomingRaces(before, today);
+  const isNew = (r: Race) => !known.some((x) => x.name === r.name && samePlace(x, r));
+  if (!gen.length || (over && !upcomingRaces(db, today).some(isNew))) return;
   if (was && all.some((r) => r.name === was.name && r.done && samePlace(r, was))) return; // only marked as run
   const planned = gen.filter((p) => p.type === "race" && p.d >= today), last = goal?.d ?? gen[gen.length - 1].d;
   const ahead = all.filter((r) => !r.done && r.d >= today && r.d <= last);
@@ -688,8 +692,13 @@ export function followRaces(db: Doc, strava: Strava, today: string, was: Race | 
     const o = d >= today ? runEdit(db, d) : null;
     return !!o && moved.has(d) && (ahead.some((r) => r.d === d) || (!o.removed && o.type === "race"));
   });
-  if (prof && goal && was && (was.name !== goal.name || !samePlace(was, goal))) {
-    if (distMi(was.dist) !== distMi(goal.dist)) prof.goalSec = null; // a time for another distance
+  if (prof && goal && (over || (was && (was.name !== goal.name || !samePlace(was, goal))))) {
+    const builtFor = over ? gen.filter((p) => p.type === "race").at(-1)?.mi : distMi(was!.dist);
+    if (builtFor !== distMi(goal.dist)) prof.goalSec = null; // a time for another distance
+    // a race that was put off didn't happen on its old day, unless he ran that day
+    const ran = (d: string) => runsOn(strava, d).length > 0 || db.runs.some((x) => x.d === d);
+    const putOff = (p: PlannedRun) => p.type === "race" && p.d < today && !ran(p.d) && all.some((r) => r.name === p.note && !r.done && r.d >= today);
+    if (over) db.genPlan = gen.filter((p) => !putOff(p));
     regenerate(db, strava, today, {}, true);
   } else if (moved.size) {
     const fresh = prof && goal ? genRunPlan(db, strava, today, startFrom(db, today, prof, currentLoad(db, strava, today), {})) : [];

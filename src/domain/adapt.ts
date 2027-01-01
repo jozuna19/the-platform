@@ -11,7 +11,7 @@ import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf, niceDate } from "
 import { planChanges, type Line } from "./changes";
 import { musclesFor } from "./muscles";
 import { actType, curZones, goalRace, HARD, healthWallTime, isRunAct, planDone, planFor, planLabel, readiness, runEdit, runsOn, wallTime, wasMoved, type Zones } from "./run";
-import { DOW_NAMES, isLiftKind, kindInfo, lastSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER, workingLifts } from "./training";
+import { DOW_NAMES, isLiftKind, kindInfo, lastCardSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER, workingLifts } from "./training";
 
 export interface Suggestion { id: string; src: "plan" | "coach"; title: string; reason: string; changes: Change[]; lines: Line[]; warning?: boolean }
 /* warning: something he should know that no change here would fix. It has no changes, and can only be dismissed. */
@@ -230,7 +230,7 @@ function fromFeel(w: World, easing: boolean): Draft | null {
     const wt: Record<string, number> = {};
     for (const x of sessionFor(w.db, k).exercises) {
       if (Object.keys(wt).length >= 2 || progressionCue(w.db, x, k)?.kind !== "progress") continue; // only lifts that earned it
-      const top = Math.max(0, ...(lastSets(w.db, x.name, k)?.sets || []).map((s) => s.wt));
+      const top = Math.max(0, ...(lastCardSets(w.db, x.name, k)?.sets || []).map((s) => s.wt));
       if (top > 0) wt[x.name] = top + progressionStep(x.name);
     }
     if (Object.keys(wt).length) changes.push({ op: "lift", date: k, wt });

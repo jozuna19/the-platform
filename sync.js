@@ -426,6 +426,7 @@ function normalize(d){
   if(d.runShoe!==undefined){ if(isObj(d.runShoe)) cleanMap(d.runShoe,str); else delete d.runShoe; }
   if(d.readyApplied!==undefined){ if(isObj(d.readyApplied)) cleanMap(d.readyApplied,orNull); else delete d.readyApplied; }
   delete d.health; // Apple Health has its own store on the backend
+  delete d.tabs; // which tabs' saves the copy on a device holds (src/data/store.ts): about that copy, not his data
   return d;
 }
 

@@ -269,7 +269,7 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
         default: refuse("That change isn't supported.");
       }
     }
-    if (races && !rebuilt) followRaces(next, strava, today, goalRace(db, today)); // the race days in the plan move with the calendar
+    if (races && !rebuilt) followRaces(next, strava, today, db); // the race days in the plan move with the calendar
     if (week) {
       const long = WEEK_ORDER.filter((d) => next.split[d].run === "long");
       if (long.length > 1) refuse("The week can hold one long run. " + long.map((d) => DOW_NAMES[d]).join(" and ") + " are both set to long, so change one of them too.");

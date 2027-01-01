@@ -198,6 +198,63 @@ describe("the plan follows the race calendar", () => {
   });
 });
 
+describe("the race calendar changes after the plan has run out", () => {
+  const AFTER = "2027-03-08", NEW_DAY = "2027-03-14", move: Change = { op: "race", name: RACE, change: { d: NEW_DAY } };
+  const before = (s: Store, d: string) => s.db.genPlan!.filter((p) => p.d < d);
+  test("the marathon put off on March 8 is on March 14 in the plan, and no longer on March 7", () => {
+    const store = built(BUILT, { goalSec: 16200 }), past = before(store, RACE_DAY);
+    expect(store.db.genPlan!.at(-1)!.d).toBe(RACE_DAY);
+    const { undo } = apply(store, AFTER, move);
+    expect(planFor(store.db, NEW_DAY)).toMatchObject({ type: "race", mi: 26.2, note: RACE });
+    expect(races(store.db)).toEqual([[NEW_DAY, 26.2]]);
+    expect(before(store, AFTER)).toEqual(past); // the runs behind him
+    expect(planFor(store.db, "2027-03-13")?.type).toBe("shake");
+    expect(store.db.runProfile).toMatchObject({ goalSec: 16200 });
+    expect(store.db.runProfile!.longMi).toBeLessThan(26); // the marathon he didn't run isn't his longest run
+    expect(undoChanges(store, undo)).toEqual({ ok: true });
+    expect(races(store.db)).toEqual([[RACE_DAY, 26.2]]);
+  });
+  test("put off by weeks, the time until then is planned", () => {
+    const store = built();
+    apply(store, AFTER, { op: "race", name: RACE, change: { d: "2027-04-11" } });
+    expect(races(store.db)).toEqual([["2027-04-11", 26.2]]);
+    expect(longs(store.db, AFTER).length).toBeGreaterThanOrEqual(3);
+  });
+  test("a race day he did run stays", () => {
+    for (const log of ["strava", "manual"]) {
+      const store = built();
+      if (log === "strava") store.setStrava({ acts: [run(RACE_DAY, 26.3)], fetchedAt: 1, connected: true, athlete: null });
+      else store.update((db) => { db.runs.push({ d: RACE_DAY, mi: 26.2, t: "4:28:00", ts: 1 }); });
+      const past = before(store, AFTER);
+      apply(store, AFTER, { op: "race", name: RACE, change: { d: "2027-05-02" } });
+      expect(before(store, AFTER)).toEqual(past);
+      expect(races(store.db)).toEqual([[RACE_DAY, 26.2], ["2027-05-02", 26.2]]);
+    }
+  });
+  test("a new race builds a plan to it, and a marathon goal time doesn't carry over to a 10K", () => {
+    const store = built(BUILT, { goalSec: 16200 }), past = before(store, AFTER);
+    apply(store, AFTER, { op: "race", name: "Spring 10K", change: { d: "2027-04-10", dist: "10K" } });
+    expect(races(store.db)).toEqual([[RACE_DAY, 26.2], ["2027-04-10", 6.2]]);
+    expect(before(store, AFTER)).toEqual(past);
+    expect(store.db.runProfile!.goalSec).toBeNull();
+  });
+  test("his own runs ahead stay, except on the new race day", () => {
+    const store = built();
+    editPlan(store, "2027-03-10", { type: "easy", mi: 2, note: "mine" });
+    editPlan(store, NEW_DAY, { type: "easy", mi: 3 });
+    apply(store, AFTER, move);
+    expect(planFor(store.db, "2027-03-10")).toMatchObject({ mi: 2, note: "mine" });
+    expect(planFor(store.db, NEW_DAY)?.type).toBe("race");
+  });
+  test("a result, a place or a removed race builds nothing", () => {
+    for (const change of [{ done: true, result: "4:28:00" }, { where: "Downtown" }, null]) {
+      const store = built(), was = JSON.stringify(store.db.genPlan);
+      apply(store, AFTER, { op: "race", name: RACE, change });
+      expect(JSON.stringify(store.db.genPlan)).toBe(was);
+    }
+  });
+});
+
 describe("a removed race can come back", () => {
   const T = "Winter 10K", add: Change = { op: "race", name: T, change: { d: "2027-02-06", dist: "10K" } }, gone: Change = { op: "race", name: T, change: null };
   const has = (db: Doc) => racesAll(db).some((r) => r.name === T);

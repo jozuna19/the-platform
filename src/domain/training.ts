@@ -136,6 +136,20 @@ export function lastSets(db: Doc, name: string, before: string): { d: string; se
   return d ? { d, sets: workingSetsOn(db, name, d) } : null;
 }
 
+/* The last session before a day that says how the card `name` went: its own working sets, and the card that asked for
+ * them. A day where that card was there but nothing was logged on it is passed over. On a day without that card the
+ * exercise's history still counts, but only the sets of one card of it, the one he logged last. */
+export function lastCardSets(db: Doc, name: string, before: string): { sets: Lift[]; card?: Exercise } | null {
+  const days = new Set(workingLifts(db).filter((x) => x.reps > 0 && x.d < before && liftKey(x.lift) === liftKey(name)).map((x) => x.d));
+  for (const d of [...days].sort().reverse()) {
+    const sets = setsOfCard(db, name, d).filter((x) => !x.warm && x.reps > 0);
+    if (!sets.length) continue;
+    const card = cardOf(db, sets[sets.length - 1]);
+    return { sets: sets.filter((x) => cardOf(db, x) === card), card };
+  }
+  return null;
+}
+
 export interface Prefill { wt: number; reps: number; source: "today" | "last" | "program" | "estimate" | "none" }
 /* a set that counts toward pre-filling: not a warm-up, at least one rep, at a readable, non-negative weight */
 const isWorking = (x: Lift) => !x.warm && x.reps > 0 && typeof x.wt === "number" && isFinite(x.wt) && x.wt >= 0;
@@ -584,8 +598,8 @@ export function fmtSession(sets: Lift[]): string {
  * on top), else the scheme's set count. */
 export const prescribedSets = (ex: { scheme?: string; target?: number }): number =>
   typeof ex.target === "number" && isFinite(ex.target) && ex.target > 0 ? ex.target : parseScheme(ex.scheme).sets;
-/* The progression call for an exercise on day k: the viewed day's own sets if any are logged, else the
- * most recent earlier session. Uses the scheme's rep range; a single number is both bottom and top.
+/* The progression call for an exercise on day k: the sets its card has that day if any are logged, else
+ * the card's most recent earlier session (lastCardSets). Uses the scheme's rep range; a single number is both bottom and top.
  * Today's session is only called ready once every prescribed set is in: until then a set below the range
  * still says hold, and otherwise the cue says to keep going (never "Ready to progress" after 1–2 sets). An earlier
  * session he stopped short isn't ready either, by the sets its own card asked for.
@@ -594,14 +608,10 @@ export function progressionCue(db: Doc, ex: { name: string; scheme?: string; tar
   const m = (ex.scheme || "").match(SCHEME_RE);
   if (!m || m[4]) return null; // no rep scheme, or a timed one (planks, seconds)
   const lo = +m[2], hi = m[3] ? Math.max(+m[3], lo) : lo;
-  const today = workingSetsOn(db, ex.name, k).filter((x) => x.reps > 0);
-  const judged = today.length ? { sets: today, label: "Today", card: undefined } : (() => {
-    const last = lastSets(db, ex.name, k);
-    const sets = last ? last.sets.filter((x) => x.reps > 0) : [];
-    return sets.length ? { sets, label: "Last", card: cardOf(db, sets[0]) } : null;
-  })();
-  if (!judged) return { kind: "none", text: "Log a session to get a progression cue" };
-  const { sets, label, card } = judged;
+  const today = setsOfCard(db, ex.name, k).filter((x) => !x.warm && x.reps > 0);
+  const last = today.length ? null : lastCardSets(db, ex.name, k);
+  if (!today.length && !last) return { kind: "none", text: "Log a session to get a progression cue" };
+  const sets = last?.sets ?? today, card = last?.card, label = last ? "Last" : "Today";
   const detail = label + ": " + fmtSession(sets);
   if (sets.some((x) => x.reps < lo)) return { kind: "hold", text: "Hold weight — lock in target reps", detail };
   if (label === "Today") {
