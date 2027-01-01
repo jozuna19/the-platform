@@ -5,7 +5,7 @@ import { createStore, type Store } from "../src/data/store";
 import type { Doc } from "../src/data/types";
 import { suggestionsFor } from "../src/domain/adapt";
 import { applyChanges, answerSuggestion, joinUndos, undoChanges } from "../src/domain/changes";
-import { chatContext, chatTurn, coachKey, runAction, todayPayload } from "../src/domain/coach";
+import { chatContext, chatTurn, coachKey, runAction, saysNow, todayPayload } from "../src/domain/coach";
 import { next7Days, PLAN_TOOLS } from "../src/domain/coachPlan";
 import { addDays } from "../src/domain/dates";
 import { stepGoal, targetsFor } from "../src/domain/food";
@@ -152,7 +152,7 @@ type Block = Record<string, any>;
 const call = (id: string, name: string, input: any): Block => ({ type: "tool_use", id, name, input });
 const say = (text: string): Block => ({ type: "text", text });
 /* a connected store talking to the real Worker; `model` gets each Anthropic request and returns the blocks */
-function talk(model: (req: any, n: number) => Block[], lose?: (n: number) => boolean) {
+function talk(model: (req: any, n: number) => Block[], lose?: (n: number) => boolean, said = "Move my quality run to Thursday, do it now") {
   const kv = new Map<string, string>(), asked: any[] = [];
   const env = { APP_TOKEN: "t", PLATFORM_STATE: { get: async (k: string) => kv.get(k) ?? null, getWithMetadata: async (k: string) => ({ value: kv.get(k) ?? null, metadata: null }), put: async (k: string, v: string) => void kv.set(k, v), delete: async (k: string) => void kv.delete(k) } };
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -169,7 +169,7 @@ function talk(model: (req: any, n: number) => Block[], lose?: (n: number) => boo
     fetch: (async (url: string, init: RequestInit) => { if (lose?.(++sent)) throw new TypeError("offline"); return worker.fetch(new Request(url, { ...init, signal: undefined }), env); }) as typeof fetch,
     setTimeout: () => 0, clearTimeout: () => {},
   });
-  store.db.chat.push({ role: "user", content: "Move my quality run to Thursday", ts: 1 });
+  store.db.chat.push({ role: "user", content: said, ts: 1 });
   return { store, asked };
 }
 const results = (req: any) => req.messages.at(-1).content.filter((b: any) => b.type === "tool_result");
@@ -192,6 +192,21 @@ describe("a conversation", () => {
     expect(undoChanges(store, joinUndos(turn.undos)).ok).toBe(true);
     expect(splitDay(store.db, 4).text).toBe("Pull");
   });
+  test("the model can't skip the card on its own: without his say-so, apply_now still only suggests", async () => {
+    const { store, asked } = talk((_req, n) => (n === 1 ? [call("a", "remove_training_day", { day: "Pull", apply_now: true })] : [say("I suggested it.")]), undefined, "Look up marathon training tips");
+    const turn = await chatTurn(store, MON);
+    expect(turn).toMatchObject({ suggested: true, undos: [] });
+    expect(results(asked[1])[0].content).toMatch(/^NOT APPLIED YET\./);
+    expect(liftDays(store.db)).toContain("pull");
+  });
+  test.each([
+    "do it now", "Just change it", "apply it", "Move my run to Friday right now", "yes", "Yeah, go ahead", "add a shoulder day on Friday, don’t ask, just do it", "Make the change",
+    "Can you move it to Friday right now?", "Ok, do it", "Swap bench for dips and move my run to Friday, do it now",
+  ])("\"%s\" counts as his say-so", (text) => { expect(saysNow(text)).toBe(true); });
+  test.each([
+    "Move my quality run to Thursday", "Can you add a 4th lift day?", "Not now", "don't change it now", "Don’t do it yet", "should I move it now?", "What if we swap bench?", "",
+    "Ok, how did I sleep?", "Yes I ran today, 5 miles", "I won't do it now", "No, leave it", "I'm tired now", "Would it help to move it now?", "maybe move it now",
+  ])("\"%s\" doesn't", (text) => { expect(saysNow(text)).toBe(false); });
   test("a change that fails comes back as an error, so the model can fix it in the same turn", async () => {
     const { store, asked } = talk((_req, n) => (n === 1 ? [call("a", "move_run", { from: TUE, to: THU, apply_now: true })] : n === 2 ? [call("b", "move_run", { from: WED, to: THU, apply_now: true })] : [say("Moved to Thursday.")]));
     const turn = await chatTurn(store, MON);

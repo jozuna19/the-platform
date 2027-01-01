@@ -268,6 +268,20 @@ export function chatHistory(chat: ChatMessage[], n = CHAT_SEND) {
     .map((m) => ({ role: m.role, content: (m.role === "user" && m.ts ? "[" + stampText(m.ts) + "] " : "") + m.content }));
 }
 
+/* Did he say, in his own words, to make the change now? The model asks with apply_now, but it also reads web
+ * pages and notes, so its word alone never skips the card: his latest message has to say it too. Anything this
+ * doesn't recognise becomes a card, which is the safe way to be wrong. */
+const VERB = "(?:do|make|apply|change|move|swap|add|remove|drop|skip|set|switch|put|rename|update|delete|fix|save|rebuild|edit|create|cut|raise|lower)";
+const ORDER = new RegExp("\\b(?:just " + VERB + "|(?:do|apply|change|save|accept|make) (?:it|that|them|this)|make the (?:change|switch|swap)|go ahead|go for it|" + VERB + "\\b.*\\b(?:now|right away|immediately|asap))\\b", "i");
+const YES = /^\W*(yes|yep|yeah|yup|sure|ok|okay|confirm(ed)?|please do)( (please|do it|go ahead|rocky|now|thanks|sounds good))*\W*$/i; // the whole message, answering his coach
+const DOUBT = /n't\b|\b(dont|wont|cant|shouldnt|not|no|never|cannot|hold off|wait|if|maybe|later|should|what|how|why|when)\b/i;
+export function saysNow(text: string) {
+  const t = text.replace(/’/g, "'").replace(/\b(without asking|(don'?t|no need to) ask)( me)?\b/gi, " ").trim();
+  // a question isn't an order, unless it is a polite one: "can you move it now?"
+  const asking = t.includes("?") && !/^\W*(hey |rocky\W+|ok |please )*(can|could|will|would) you\b/i.test(t);
+  return !asking && !DOUBT.test(t) && (ORDER.test(t) || YES.test(t));
+}
+
 export interface ChatTurn { ok: boolean; reply?: string; notes: string[]; felt: boolean; error?: string | null; undos: Undo[]; suggested: boolean }
 /* `pending`: the Worker stopped at tool calls and waits to hear what the app did with each one. `resume` is its
  * own state, sent back untouched. */
@@ -283,7 +297,9 @@ export async function chatTurn(store: Store, day: string, opts: { tone?: string;
   const turn: ChatTurn = { ok: true, notes: [], felt: false, undos: [], suggested: false };
   const messages = chatHistory(store.db.chat);
   const unsaid: string[] = []; // what a Worker that doesn't wait for results may have got wrong
-  const act = (action: CoachAction) => {
+  const toldNow = saysNow(store.db.chat.filter((m) => m.role === "user").pop()?.content || "");
+  const act = (asked: CoachAction) => {
+    const action = asked?.input?.apply_now && !toldNow ? { ...asked, input: { ...asked.input, apply_now: false } } : asked;
     const r = runAction(store, day, action);
     if (r.note) turn.notes.push(r.note);
     if (r.undo) turn.undos.push(r.undo);
