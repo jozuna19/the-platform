@@ -173,6 +173,17 @@ describe("a run edit that was undone", () => {
     apply(store, [{ op: "run", date: WED, edit: { mi: 6 } }]);
     expect(planFor(Sync.importBackup(store.db, cleared), WED)!.mi).toBe(6);
   });
+  test("a backup from a device that undid its own edit later leaves this device's edit alone", () => {
+    const a = fresh(), b = fresh();
+    apply(a, [{ op: "run", date: WED, edit: { mi: 4 } }]);
+    undoChanges(b, apply(b, SHORTER));
+    const mine = clone(a.db.runPlan[WED]), file = clone(b.db);
+    file.runPlan[WED]!.ts = a.db.runPlan[WED]!.ts! + 60_000; // B's undo is the newer of the two
+    expect(file.runPlan[WED]).toMatchObject({ cleared: true });
+    const db = Sync.importBackup(a.db, file);
+    expect(db.runPlan[WED]).toEqual(mine);
+    expect(planFor(db, WED)!.mi).toBe(4);
+  });
 });
 
 describe("does his message order this change now?", () => {
