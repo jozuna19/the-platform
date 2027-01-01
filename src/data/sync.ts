@@ -7,6 +7,8 @@ export interface SyncApi {
   DEFAULT_SPLIT: Record<number, SplitEntry>;
   DEFAULT_PROGRAMS: Record<string, TrainingDay>;
   LIFT_ID: RegExp;
+  /* an exercise's one name, lower case: "Squat" and "Back Squat" are the same lift */
+  liftName(name: string): string;
   normalize(d: unknown): Doc;
   isDoc(x: unknown): boolean;
   isBackup(x: unknown): boolean;

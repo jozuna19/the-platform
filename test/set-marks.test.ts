@@ -256,6 +256,79 @@ describe("sync", () => {
     later(); editSet(b, b.db.lifts[0], 70, 8, { rpe: 9 });
     expect(marks(sync())).toEqual([[70, 8, false, 9]]);
   });
+  describe("warm-up marks made on two devices at once: the count is the working sets left, in both merge orders", () => {
+    const warm = (s: Store, ts: number, on = true, wt = 70) => { later(); expect(editSet(s, s.db.lifts.find((x) => x.ts === ts)!, wt, 8, { warm: on })).toBe(true); };
+    const gone = (s: Store, ts: number) => { later(); expect(deleteSet(s, s.db.lifts.find((x) => x.ts === ts)!)).toBeTruthy(); };
+    /* [warm-ups, working sets, done] after every merge: both orders, with the copy they started from and without it,
+     * and again once the merged copy meets each device */
+    const expectAll = (base: Doc, a: Store, b: Store, want: number[]) => {
+      for (const from of [base, null]) for (const [x, y] of [[a.db, b.db], [b.db, a.db]]) {
+        const out = merge(from, x, y);
+        for (const db of [out, merge(x, x, out), merge(y, out, y), merge(out, out, out)])
+          expect([warmupsOn(db, NAME, TUE).length, workingSetsOn(db, NAME, TUE).length, card(db).done]).toEqual(want);
+      }
+    };
+    const start = (base = old(3).db) => ({ base: clone(base), a: localStore(clone(base)), b: localStore(clone(base)) });
+
+    test("a different set without an id on each", () => {
+      const { base, a, b } = start();
+      warm(a, 1000); warm(b, 1001);
+      expect([card(a.db).done, card(b.db).done]).toEqual([2, 2]);
+      expectAll(base, a, b, [2, 1, 1]);
+    });
+    test("the same set on both, or a mark on one device only", () => {
+      const { base, a, b } = start();
+      warm(a, 1000);
+      expectAll(base, a, b, [1, 2, 2]);
+      warm(b, 1000);
+      expectAll(base, a, b, [1, 2, 2]);
+    });
+    test("one takes a mark off while the other makes one", () => {
+      const s = old(3);
+      warm(s, 1000);
+      const { base, a, b } = start(s.db);
+      warm(a, 1000, false); warm(b, 1001);
+      expectAll(base, a, b, [1, 2, 2]);
+    });
+    test("the weight changes with the mark", () => {
+      const { base, a, b } = start();
+      warm(a, 1000, true, 40); warm(b, 1001, true, 45);
+      expectAll(base, a, b, [2, 1, 1]);
+    });
+    test("one marks a set the other deletes, whichever came last, or a different one", () => {
+      const first = start(), last = start(), other = start();
+      gone(first.a, 1000); warm(first.b, 1000); // marked after the delete: it stays, as a warm-up
+      expectAll(first.base, first.a, first.b, [1, 2, 2]);
+      warm(last.b, 1000); gone(last.a, 1000);
+      expectAll(last.base, last.a, last.b, [0, 2, 2]);
+      gone(other.a, 1000); warm(other.b, 1001);
+      expectAll(other.base, other.a, other.b, [1, 1, 1]);
+    });
+    test("sets with and without an id on one card", () => {
+      const s = old(2);
+      log(s, 70, 8);
+      const { base, a, b } = start(s.db);
+      warm(a, 1000); warm(b, s.db.lifts[2].ts!);
+      expectAll(base, a, b, [2, 1, 1]);
+    });
+    test("sets logged under another name for the exercise", () => {
+      const s = localStore(doc({
+        lifts: [0, 1, 2].map((i) => ({ lift: "Squat", wt: 275, reps: 6, d: TUE, ts: 1000 + i })),
+        log: { [TUE]: { kind: "legs", exercises: [{ name: "Back Squat", scheme: "3 × 6", target: 3, done: 3, ts: 1 }] } },
+      }));
+      const { base, a, b } = start(s.db);
+      warm(a, 1000, true, 275); warm(b, 1001, true, 275);
+      for (const out of [merge(base, a.db, b.db), merge(base, b.db, a.db)]) expect([workingSetsOn(out, "Back Squat", TUE).length, card(out, "Back Squat").done]).toEqual([1, 1]);
+    });
+    test("checkmarks with no set behind them stay, and a Strength log set doesn't add to them", () => {
+      const ticks = old(3);
+      ticks.db.lifts.length = 0;
+      const { base, a, b } = start(ticks.db);
+      later(); logLoose(a, TUE, NAME, 70, 8);
+      later(); logLoose(b, TUE, NAME, 75, 8);
+      for (const out of [merge(base, a.db, b.db), merge(base, b.db, a.db)]) expect(card(out).done).toBe(3);
+    });
+  });
   test("a deleted set doesn't come back because an old copy still has it, marked or not", () => {
     const s = fresh();
     log(s, 40, 10, { warm: true, rpe: 5 }); log(s, 70, 8, { rpe: 8 });

@@ -539,11 +539,22 @@ function tombstones(a,b){
   return out;
 }
 
-/* working sets logged from a workout card, per day and exercise: a warm-up never counts toward done */
-function cardSets(d){
-  var n=Object.create(null);
-  d.lifts.forEach(function(x){ if(hasId(x)&&x.warm!==true){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
-  return n;
+/* one name for an exercise that is logged under several */
+var ALIASES={"squat":"back squat","planks":"plank","leg extensions":"leg extension","bench press":"bench","barbell bench press":"bench"};
+function liftName(name){ var n=name.trim().toLowerCase(); return own(ALIASES,n)?ALIASES[n]:n; }
+/* every set of a document with its merge key, by day */
+function setsByDay(d){
+  var out=Object.create(null);
+  keyed(d.lifts,liftKey).forEach(function(e){ (out[e.x.d]=out[e.x.d]||[]).push(e); });
+  return out;
+}
+/* the sets of a day that belong to the card `name`: the card with the set's own name, else one with the same liftName */
+function setsOfCard(sets,cards,name){
+  return (sets||[]).filter(function(e){
+    var n=e.x.lift.toLowerCase(), named=function(z){ return exerciseKey(z)===n; };
+    var card=cards.filter(named)[0]||cards.filter(function(z){ return liftName(z.name)===liftName(n); })[0];
+    return !!card&&exerciseKey(card)===name;
+  });
 }
 /* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
  * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
@@ -575,18 +586,42 @@ function keepCards(doc,mine,theirs,ctx){
 }
 /* An exercise's done count is its card's sets plus, on older days, checkmarks with no set behind them. Merged as
  * a plain number it drifts from the sets: two devices that each delete (or log) a set both say "one less".
- * So only the checkmark part merges as a number, and the sets that survived the merge are counted. */
+ * So only the checkmark part merges as a number, and the sets that survived the merge are counted.
+ * A set with an id is its card's. One without an id is when a copy shows it was counted there: it is a warm-up marked
+ * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set only one
+ * copy has, never edited or deleted, is just a new one from the Strength log, which no card counts. */
 function countSets(doc,base,mine,theirs,ctx){
-  var now=cardSets(doc), sides=[base,mine,theirs].map(function(d){ return d?{log:d.log,sets:cardSets(d)}:null; });
+  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d)}; });
   Object.keys(doc.log).forEach(function(day){
-    ((doc.log[day]||{}).exercises||[]).forEach(function(x){
-      var name=exerciseKey(x), k=day+"|"+name;
-      var ticks=sides.map(function(s){
-        var e=s&&own(s.log,day)?s.log[day]:null;
+    var cards=(doc.log[day]||{}).exercises||[];
+    cards.forEach(function(x){
+      var name=exerciseKey(x), copies=Object.create(null), counted=Object.create(null);
+      var isCounted=function(e){ return e.x.warm!==true&&(hasId(e.x)||counted[e.k]===true); };
+      var held=sides.map(function(s){
+        var e=own(s.doc.log,day)?s.doc.log[day]:null;
         var y=((e&&e.exercises)||[]).filter(function(z){ return exerciseKey(z)===name; })[0];
-        return y?(num(y.done)||0)-(s.sets[k]||0):undefined;
+        var sets=setsOfCard(s.sets[day],cards,name);
+        sets.forEach(function(z){ copies[z.k]=(copies[z.k]||0)+1; });
+        return {from:s.doc,card:!!y,done:y?num(y.done)||0:0,sets:sets};
       });
-      var done=Math.max(0,(merge(ticks[0],ticks[1],ticks[2],"done",ctx)||0)+(now[k]||0));
+      held.forEach(function(h){
+        if(!h.card) return;
+        var all=h.sets.filter(function(e){ return e.x.warm!==true; }).length<=h.done;
+        h.sets.forEach(function(e){
+          if(hasId(e.x)) return;
+          var isNew=copies[e.k]===1&&!num(e.x.rev)&&ctx.deleted["lifts|"+e.k]===undefined;
+          if(e.x.warm===true?e.x.counted===true:all&&!isNew) counted[e.k]=true;
+        });
+      });
+      var ticks=function(d){
+        var h=held.filter(function(z){ return z.from===d; })[0];
+        return h&&h.card?h.done-h.sets.filter(isCounted).length:undefined;
+      };
+      var tb=ticks(base), tm=ticks(mine), tt=ticks(theirs), t;
+      // below zero: a checkmark he took back while its set stayed. Without a base, 0 isn't "nothing known" next to that
+      if(tb===undefined&&tm!==undefined&&tt!==undefined&&Math.min(tm,tt)<0) t=ctx.preferMine?tm:tt;
+      else t=merge(tb,tm,tt,"done",ctx)||0;
+      var done=Math.max(0,t+setsOfCard(now[day],cards,name).filter(isCounted).length);
       if(done!==(num(x.done)||0)) x.done=done;
     });
   });
@@ -682,16 +717,13 @@ function importBackup(current,file){
     });
   }
   /* A set without an id merges field by field, except its marks, which go by edit time: where they differ, the file's
-   * copy is stamped as the newest edit. A card's count is a number of its own, so it follows a warm-up mark first. */
+   * copy is stamped as the newest edit. Its card's count follows in countSets. */
   function fileMarksWin(){
     var cur=index(keyed(mine.lifts,liftKey));
     keyed(theirs.lifts,liftKey).forEach(function(e){
       var x=e.x, now=cur[e.k];
       if(hasId(x)||now===undefined||SET_MARKS.every(function(m){ return x[m]===now[m]; })) return;
       x.rev=Math.max(at,editedAt(now)+1);
-      var by=(now.counted&&!x.warm?1:0)-(x.counted&&!now.warm?1:0), day=own(mine.log,x.d)?mine.log[x.d]:null;
-      var card=((day&&day.exercises)||[]).filter(function(y){ return exerciseKey(y)===x.lift.toLowerCase(); })[0];
-      if(by&&card) card.done=Math.max(0,(num(card.done)||0)+by);
     });
   }
   Object.keys(LISTS).forEach(function(path){ revive(path,theirs[path]); });
@@ -727,7 +759,7 @@ function isBackup(x){
 /* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
 function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
 
-var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,liftName:liftName,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

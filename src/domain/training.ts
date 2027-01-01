@@ -23,8 +23,7 @@ export function parseScheme(scheme = "") {
   return m ? { sets: +m[1], reps: +m[2], hi: m[3] ? +m[3] : undefined, timed: !!m[4] } : { sets: schemeTarget(scheme), reps: 10, hi: undefined, timed: false };
 }
 
-const ALIASES: Record<string, string> = { squat: "back squat", planks: "plank", "leg extensions": "leg extension", "bench press": "bench", "barbell bench press": "bench" };
-export const liftKey = (name: string) => { const n = name.trim().toLowerCase(); return ALIASES[n] || n; };
+export const liftKey = (name: string) => Sync.liftName(name); // in sync.js: the merge matches sets to cards by it too
 
 /* the kind he chose (or, for old logs, the legacy weekday label) */
 export function chosenKind(db: Doc, k: string): DayKind | null {
