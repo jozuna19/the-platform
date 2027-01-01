@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { toast, useStore } from "../data/app";
 import type { Store } from "../data/store";
 import type { Lift } from "../data/types";
-import { deleteSet, DOUBLE_TAP_MS, editSet, MAX_REPS, MAX_WT, readSet, restoreSet } from "../domain/training";
+import { deleteSet, DOUBLE_TAP_MS, editSet, MAX_REPS, MAX_WT, readSet, restoreSet, RPES } from "../domain/training";
 import { Icon } from "../ui/icons";
 
 let lastDelete = 0;
@@ -24,25 +24,41 @@ export function DeleteSet({ rec, label }: { rec: Lift; label: string }) {
   return <button type="button" class="iconbtn sm set-x" aria-label={"Delete " + label} onClick={() => removeSet(store, rec)}><Icon name="x" size={14} /></button>;
 }
 
-interface Draft { wt: string; reps: string; from: { wt: string; reps: string } }
+/* The two things a set can be marked with: a warm-up, and its RPE. The same controls when logging and when editing. */
+export function MarkFields({ warm, rpe, label, onChange }: { warm: boolean; rpe: number | null; label: string; onChange: (m: { warm?: boolean; rpe?: number | null }) => void }) {
+  return (
+    <div class="marks">
+      <button type="button" class="chip" aria-pressed={warm} aria-label={label + " is a warm-up"} onClick={() => onChange({ warm: !warm })}>Warm-up</button>
+      <select aria-label={label + " RPE"} value={rpe === null ? "" : String(rpe)} onChange={(e) => { const v = (e.target as HTMLSelectElement).value; onChange({ rpe: v ? +v : null }); }}>
+        <option value="">RPE (optional)</option>
+        {RPES.map((n) => <option key={n} value={String(n)}>RPE {n}</option>)}
+      </select>
+    </div>
+  );
+}
+export const RpeTag = ({ rpe }: { rpe?: number }) => (rpe ? <span class="set-rpe"><small>RPE</small><span class="mono">{rpe}</span></span> : null);
+
+interface Values { wt: string; reps: string; warm: boolean; rpe: number | null }
+interface Draft extends Values { from: Values }
 
 /* The weight and reps are real fields styled as text, so one tap focuses them and opens the phone's keypad.
  * Enter, Save or leaving the row saves; Escape or Cancel doesn't. Spread `row` on the element that holds both
- * fields and the buttons. */
+ * fields and the buttons. `marks` are the warm-up and RPE controls, to show while the row is being edited. */
 export function useSetEdit(rec: Lift, label: string, unit = "reps") {
   const store = useStore();
   const draft = useRef<Draft | null>(null); // a ref: blur can fire before the next draw
   const pressing = useRef(false);
   const [, draw] = useState(0);
   const set = (d: Draft | null) => { draft.current = d; draw((n) => n + 1); };
-  const open = (): Draft => { const from = { wt: String(rec.wt), reps: String(rec.reps) }; return { ...from, from }; };
+  const open = (): Draft => { const from = { wt: String(rec.wt), reps: String(rec.reps), warm: !!rec.warm, rpe: rec.rpe ?? null }; return { ...from, from }; };
 
   /* leaving: the row is losing focus, so an unusable value is dropped instead of kept open */
   const save = (leaving: boolean, quiet = false) => {
     const d = draft.current;
     if (!d) return true;
     const changed = { wt: d.wt !== d.from.wt, reps: d.reps !== d.from.reps };
-    if (!changed.wt && !changed.reps) { set(null); return true; } // only looked at
+    const marks = { warm: d.warm !== d.from.warm ? d.warm : undefined, rpe: d.rpe !== d.from.rpe ? d.rpe : undefined };
+    if (!changed.wt && !changed.reps && marks.warm === undefined && marks.rpe === undefined) { set(null); return true; } // only looked at
     // a field he left alone takes the set's current value: a sync may have changed it meanwhile
     const next = readSet(changed.wt ? d.wt : String(rec.wt), changed.reps ? d.reps : String(rec.reps));
     if (!next) {
@@ -51,7 +67,7 @@ export function useSetEdit(rec: Lift, label: string, unit = "reps") {
       return false;
     }
     set(null);
-    const ok = editSet(store, rec, next.wt, next.reps);
+    const ok = editSet(store, rec, next.wt, next.reps, marks);
     if (!quiet) toast(ok ? "Set updated" : "That set is already gone");
     return ok;
   };
@@ -93,6 +109,7 @@ export function useSetEdit(rec: Lift, label: string, unit = "reps") {
     row,
     wt: field("wt"),
     reps: field("reps"),
+    marks: draft.current && <MarkFields label={label} warm={draft.current.warm} rpe={draft.current.rpe} onChange={(m) => set({ ...(draft.current || open()), ...m })} />,
     save: <button type="button" class="link" onClick={() => void save(false)}>save</button>,
     cancel: <button type="button" class="link" onClick={() => set(null)}>cancel</button>,
   };

@@ -151,6 +151,10 @@ form.row { flex-direction: row; }
 .pill[data-call="rest"] { color: var(--cyan); border-color: var(--cyan); }
 .pill[data-call="race"] { color: var(--ember); border-color: var(--ember); }
 .pr { margin-left: 6px; font-size: 11px; font-weight: 900; color: var(--ember); letter-spacing: 0.08em; }
+/* warm-up and RPE controls, where a set is logged or edited */
+.marks { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.marks .chip { flex: none; }
+.marks select { flex: 1; width: auto; }
 .tag { font: 700 11px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 2px 5px; }
 
 /* ---------- header and dock ---------- */
@@ -213,6 +217,7 @@ form.row { flex-direction: row; }
 .stat { padding: 10px 8px; border-radius: var(--r-s); background: var(--fill); text-align: center; min-width: 0; }
 .stat b { display: block; font-size: 17px; }
 .stat span { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.stat small { display: block; font-size: 12px; color: var(--muted); }
 .bar { height: 6px; border-radius: 99px; background: var(--fill); overflow: hidden; }
 .bar span { display: block; height: 100%; border-radius: inherit; background: var(--text); transform-origin: left; transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1); }
 .bar[data-tone="ember"] span { background: var(--ember); }
@@ -248,6 +253,17 @@ td.best { color: var(--ember); font-weight: 700; }
 input[aria-invalid="true"] { border-color: var(--danger); }
 .skel { border-radius: 8px; background: linear-gradient(90deg, var(--fill), var(--line-2), var(--fill)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+
+/* estimated 1RM and best set over time */
+.trends { display: flex; flex-direction: column; gap: 12px; }
+.trend-chart { --tone: var(--cyan); display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.trend-chart[data-tone="ember"] { --tone: var(--ember); }
+.trend-chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.trend-chart text { font: 11px var(--mono); fill: var(--muted); }
+.trend-chart .grid { stroke: var(--line); stroke-width: 1; }
+.trend-chart .cross { stroke: var(--line-2); stroke-width: 1; }
+.trend-chart path { fill: none; stroke: var(--tone); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend-chart circle { fill: var(--tone); stroke: var(--surface); stroke-width: 2; paint-order: stroke; }
 
 /* ---------- week strip ---------- */
 .week { display: flex; flex-direction: column; gap: 8px; }
@@ -408,6 +424,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .exercise-title small { display: block; font-size: 12px; color: var(--muted); }
 .count { font-size: 13px; font-weight: 700; color: var(--muted); }
 .exercise[data-complete] .count { color: var(--emerald); }
+/* exercises done back to back: one frame around their cards */
+.superset { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 4px; border-radius: calc(var(--r) + 4px); border: 1px solid color-mix(in srgb, var(--cyan) 45%, transparent); }
+.superset > header { padding: 0 10px; }
+.superset > header .eyebrow { color: var(--cyan); }
 .sets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .set { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 2px 10px; border-radius: 9px; font-size: 13px; color: var(--muted); }
 .set > span:nth-child(2) { flex: 1; }
@@ -415,7 +435,13 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .set[data-state="next"] { color: var(--text); background: var(--fill); font-weight: 700; }
 .set[data-state="done"] { color: var(--text); }
 .set[data-state="done"] > svg { color: var(--emerald); }
-.set[data-editing] { background: var(--fill); }
+.set[data-editing] { background: var(--fill); flex-wrap: wrap; }
+.set[data-editing] .marks { flex: 1 0 100%; padding-bottom: 6px; }
+.set[data-warm] .set-n { width: 18px; margin-right: -4px; color: var(--muted); }
+.set-rpe { text-align: center; line-height: 1.15; }
+.set-rpe small { display: block; font-size: 11px; color: var(--muted); }
+.set-note { display: block; font-size: 12px; color: var(--muted); }
+.marks-row td { border-top: 0; padding-right: 0; }
 /* a logged set's weight and reps: fields that read as text until tapped */
 .set-vals { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .set-vals small { font-size: 12px; color: var(--muted); }
@@ -431,6 +457,7 @@ td .set-input { width: 56px; text-align: left; }
 /* barbell plates per side, under the weight; updates as the weight changes */
 .plates { grid-column: 1 / -1; margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .plates b { color: var(--text); font-weight: 700; }
+.logger .marks { grid-column: 1 / -1; }
 .log-set { grid-column: 1 / -1; min-height: 52px; font-size: 15px; letter-spacing: 0.12em; background: var(--ember); color: var(--on-ember); }
 .exercise footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .exercise footer:empty { display: none; }
@@ -604,6 +631,13 @@ td .set-input { width: 56px; text-align: left; }
 .cal .dots b { width: 5px; height: 5px; border-radius: 50%; }
 .cal .dots .food { background: var(--cyan); }
 .cal .dots .train { background: var(--ember); }
+/* lifts are squares and runs are dots, so colour isn't the only difference */
+.streakcal .dots { height: 7px; }
+.streakcal .dots b { width: 7px; height: 7px; }
+.streakcal .dots .lift { border-radius: 2px; background: var(--ember); }
+.streakcal .dots .run { background: var(--cyan); }
+.streakcal button[data-trained] { background: var(--fill); }
+.legend i.liftkey { border-radius: 2px; background: var(--ember); }
 
 /* ---------- coach ---------- */
 .sheet-body:has(.messages) { overflow: hidden; }

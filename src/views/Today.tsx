@@ -6,13 +6,14 @@ import { pillars, type Pillar } from "../domain/pillars";
 import { fmtPace, goalRace, MARATHON_DAY, paceFor, planDone, planFor, planLabel, curZones, RUN_TYPE, runsOn, splitRun } from "../domain/run";
 import { isDayDone, kindInfo, plannedKind, sessionFor, setsSummary } from "../domain/training";
 import { HABITS, stackStatus, toggleHabit } from "../domain/stack";
+import { trainingDays } from "../domain/streaks";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
 import { Card, Stat } from "../ui/kit";
 import { OrbitHud } from "../ui/OrbitHud";
 import { WeekStrip } from "../ui/WeekStrip";
-import { CoachCardView, ReadinessCard, WeightCard } from "./shared";
+import { CoachCardView, ReadinessCard, StreakStats, WeightCard } from "./shared";
 import { PlanUpdates } from "./suggestions";
 
 export function dayHighlight(store: ReturnType<typeof useStore>, k: string) {
@@ -172,6 +173,9 @@ export function Today() {
           <OrbitHud pillars={list} onPick={pick} />
         </Card>
         <DailyStack day={day} />
+        <Card title="Streaks" right={<button class="link" aria-label="Streak calendar" onClick={() => openSheet("streaks")}>calendar</button>}>
+          <StreakStats days={trainingDays(store.db, store.strava, store.health, now)} />
+        </Card>
         {!store.connected() && (
           <Card title="Cloud sync is off">
             <p class="muted small">Connect to sync across devices and turn on the coach, Strava and Apple Health.</p>

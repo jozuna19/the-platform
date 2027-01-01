@@ -148,6 +148,18 @@ var ATOMIC=/^(runProfile|(runPlan|feel|coachToday|readyApplied)\.[^.]+)$/;
 /* records Undo can put back after a delete (see restore) */
 var RESTORABLE=/^(lifts|log\.[^.]+\.exercises)\.\*$/;
 
+/* What a logged set can carry besides its weight and reps: warm (a warm-up, true or absent) and rpe (1 to 10 in
+ * halves, or absent). They aren't part of any key, so changing one never needs a tombstone. */
+var SET_MARKS=["warm","rpe"];
+/* An exercise's superset is a group id, with the time it was set. Taking it out of a group leaves null and the time. */
+var EXERCISE=/^log\.[^.]+\.exercises\.\*$/;
+function copyFields(from,to,keys){ keys.forEach(function(k){ if(own(from,k)) to[k]=from[k]; else delete to[k]; }); }
+function laterSuperset(a,b){
+  var ta=num(a.supersetTs)||0, tb=num(b.supersetTs)||0;
+  if(ta!==tb) return ta>tb?a:b;
+  return json(a.superset)>=json(b.superset)?a:b;
+}
+
 /* a value that carries no information, such as a default filled in while drawing a screen */
 function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x)&&!x.length); }
 
@@ -226,8 +238,9 @@ function cleanPrograms(d){
   d.programs=p;
 }
 /* Records where one whole copy wins, by edit time: a split day, a lift program, a day's lift adjustment, a
- * suggestion card, and the answer John gave to one (resolved). */
-var STAMPED=/^(split|programs|liftPlan|suggestions|resolved)\.[^.]+$/;
+ * suggestion card, the answer John gave to one (resolved), and the Strava posting switch: once it is off on one
+ * device, an older "on" from another can't turn it back on. */
+var STAMPED=/^((split|programs|liftPlan|suggestions|resolved)\.[^.]+|settings\.stravaPost)$/;
 /* Run edits are the same once one of the two copies has a time. Older builds wrote them without one. */
 var RUN_EDIT=/^runPlan\.[^.]+$/;
 function dated(x){ return isObj(x)&&num(x.ts)>0; }
@@ -285,6 +298,7 @@ function num(x){
 function str(x){ return typeof x==="string"; }
 /* numeric fields that are present but unreadable become 0, so arithmetic on them can never give NaN */
 function fixNumbers(x,keys){ keys.forEach(function(k){ if(k in x&&x[k]!==undefined&&(typeof x[k]!=="number"||!isFinite(x[k]))){ var n=num(x[k]); x[k]=n===null?0:n; } }); return x; }
+function isRpe(x){ return typeof x==="number"&&x>=1&&x<=10&&Number.isInteger(x*2); }
 function isFood(x){ return isObj(x)&&str(x.name); }
 function fixFood(x){
   if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the entry keeps its legacy key
@@ -297,6 +311,8 @@ var RECORD={
   lifts:function(x){
     if(!isObj(x)||!str(x.lift)||!str(x.d)) return null;
     if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the set keeps its legacy key
+    if("warm" in x&&x.warm!==true) delete x.warm;
+    if("rpe" in x&&!isRpe(x.rpe)) delete x.rpe;
     return fixNumbers(x,["wt","reps"]);
   },
   runs:function(x){
@@ -349,6 +365,16 @@ function mergeStackDay(base,mine,theirs,path,ctx){
   if(ts) out.ts=ts;
   return out;
 }
+function cleanExercise(x){
+  if("superset" in x&&x.superset!==null&&!(str(x.superset)&&x.superset)) delete x.superset;
+  if("supersetTs" in x&&num(x.supersetTs)===null) delete x.supersetTs;
+  return fixNumbers(x,["target","done"]);
+}
+/* settings.stravaPost = {on, ts}: anything unreadable is off */
+function cleanStravaPost(s){
+  var p=s.stravaPost;
+  if("stravaPost" in s&&(!isObj(p)||typeof p.on!=="boolean"||typeof p.ts!=="number"||!isFinite(p.ts))) delete s.stravaPost;
+}
 function cleanList(list,fix){ return list.map(function(x){ return fix(x); }).filter(function(x){ return x!==null; }); }
 function cleanMap(o,ok){ Object.keys(o).forEach(function(k){ if(!ok(o[k])) delete o[k]; }); }
 function orNull(x){ return x===null||isObj(x); }
@@ -371,7 +397,7 @@ function normalize(d){
     if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&(own(KINDS,e.kind)||own(d.programs,e.kind)))) delete e.kind; // neither built in nor a lift day of his: can't be drawn
     if("exercises" in e&&e.exercises!==undefined){
       if(!Array.isArray(e.exercises)) delete e.exercises;
-      else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(function(x){ return fixNumbers(x,["target","done"]); });
+      else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(cleanExercise);
     }
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
@@ -388,6 +414,7 @@ function normalize(d){
   if(!isObj(d.meta.deleted)) d.meta.deleted={};
   cleanMap(d.meta.deleted,function(v){ return typeof v==="number"&&isFinite(v); });
   if(!isObj(d.settings)) d.settings={eatBack:false};
+  cleanStravaPost(d.settings);
   d.runProfile=isObj(d.runProfile)?d.runProfile:null;
   d.genPlan=Array.isArray(d.genPlan)?d.genPlan.filter(function(p){ return isObj(p)&&str(p.d); }):null;
   if(d.genPlan&&!d.genPlan.length) d.genPlan=null;
@@ -460,6 +487,10 @@ function merge(base,mine,theirs,path,ctx){
     var both=mergeObject(base,mine,theirs,path,ctx);
     // a set or exercise put back after a delete keeps the later time, or the old tombstone would drop it again
     if(RESTORABLE.test(path)) ["ts","rev"].forEach(function(k){ if(num(mine[k])&&num(theirs[k])) both[k]=Math.max(num(mine[k]),num(theirs[k])); });
+    // a set without an id merges field by field, which can't tell a mark he took off from one never seen: the later
+    // edit has the say, as it does for a set with an id
+    if(path==="lifts.*") copyFields(mergeById(isObj(base)?base:undefined,mine,theirs),both,SET_MARKS);
+    if(EXERCISE.test(path)) copyFields(laterSuperset(mine,theirs),both,["superset","supersetTs"]);
     return both;
   }
   if(same(mine,theirs)) return mine;
@@ -506,10 +537,10 @@ function tombstones(a,b){
   return out;
 }
 
-/* sets logged from a workout card, per day and exercise */
+/* working sets logged from a workout card, per day and exercise: a warm-up never counts toward done */
 function cardSets(d){
   var n=Object.create(null);
-  d.lifts.forEach(function(x){ if(hasId(x)){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
+  d.lifts.forEach(function(x){ if(hasId(x)&&x.warm!==true){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
   return n;
 }
 /* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
@@ -532,8 +563,8 @@ function keepCards(doc,mine,theirs,ctx){
     });
     if(card) card=clone(card);
     else{
-      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
-      card={name:x.lift,target:n,done:n};
+      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.warm!==true&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
+      card={name:x.lift,target:Math.max(1,n),done:n};
     }
     card.rev=at+1;
     day.exercises=(day.exercises||[]).slice();

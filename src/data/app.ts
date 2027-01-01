@@ -4,8 +4,10 @@ import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
 import { joinUndos, undoChanges, type Undo } from "../domain/changes";
 import { coachKey, todayPayload } from "../domain/coach";
+import { postingOn } from "../domain/stravaPost";
 import { createPwa } from "./pwa";
 import { createStore } from "./store";
+import { createStravaPoster, needsStravaAuth } from "./stravaPoster";
 import { applyThemeMeta } from "../ui/themeMeta";
 import { createWakeLock } from "../ui/wakeLock";
 
@@ -127,24 +129,39 @@ export async function pullStrava(force = false) {
   if (!store.connected()) return;
   const j = await store.api("/strava/activities?days=400" + (force ? "&force=1" : ""), undefined, "GET");
   if (!j) return;
-  store.setStrava({ connected: !!j.connected, acts: j.acts || [], fetchedAt: j.fetchedAt || Date.now(), athlete: j.athlete || null });
+  store.setStrava({ connected: !!j.connected, acts: j.acts || [], fetchedAt: j.fetchedAt || Date.now(), athlete: j.athlete || null, canPost: !!j.canPost });
   void refreshCoachCard();
+  void postSessions();
 }
-export async function connectStrava() {
+/* write: also ask Strava for permission to post, which is asked whenever posting is on */
+export async function connectStrava(write = postingOn(store.db)) {
   if (!store.connected()) return toast("Connect cloud sync first");
-  const j = await store.api<{ url?: string }>("/strava/connect");
+  const j = await store.api<{ url?: string }>("/strava/connect", write ? { write: true } : undefined);
   if (j?.url) location.href = j.url;
   else toast("Couldn't start the Strava connection");
 }
 export async function disconnectStrava() {
   if (!confirm("Disconnect Strava? The plan will stop checking itself off.")) return;
   if (!(await store.api("/strava/disconnect"))) return toast("Couldn't reach the backend");
-  store.setStrava({ acts: [], fetchedAt: Date.now(), connected: false, athlete: null });
+  store.setStrava({ acts: [], fetchedAt: Date.now(), connected: false, athlete: null, canPost: false });
   toast("Strava disconnected");
 }
 
+/* ---------- posting to Strava (off unless he turns it on) ---------- */
+const askStravaAuth = (text: string) => toast(text, { label: "Re-authorize", run: () => void connectStrava(true) });
+export const postSessions = createStravaPoster(store, {
+  posted: () => toast("Posted to Strava"),
+  refused: () => askStravaAuth("Strava needs permission"),
+  onError: (e) => console.error(e),
+});
+/* Finish was tapped. The workout is saved already, and nothing waits for this. */
+export function finishedWorkout() {
+  if (needsStravaAuth(store)) askStravaAuth("Logged. Strava needs permission");
+  void store.syncNow().then(postSessions);
+}
+
 export function syncAll() {
-  void store.syncNow().then(() => refreshCoachCard());
+  void store.syncNow().then(() => { void refreshCoachCard(); void postSessions(); });
   void store.pullHealth();
   void pullStrava(false);
 }
@@ -168,7 +185,7 @@ export function boot() {
     rollDay();
     syncAll();
   });
-  window.addEventListener("online", () => void store.syncNow());
+  window.addEventListener("online", () => void store.syncNow().then(postSessions));
   window.setInterval(rollDay, 60000);
   window.setInterval(() => void store.pullHealth(), 60000);
   window.setInterval(() => void pullStrava(false), 5 * 60000);
@@ -176,7 +193,7 @@ export function boot() {
   const result = new URLSearchParams(location.search).get("strava");
   if (result) {
     history.replaceState({}, "", location.pathname);
-    if (result === "connected") { toast("Strava connected"); goTab("run"); void pullStrava(true); }
+    if (result === "connected") { toast("Strava connected"); goTab("run"); void pullStrava(true).then(() => { if (needsStravaAuth(store)) askStravaAuth("Strava can't post yet"); }); }
     else toast("Strava connection failed. Try again from settings.");
   }
 }

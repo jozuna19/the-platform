@@ -11,7 +11,7 @@ import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf, niceDate } from "
 import { planChanges, type Line } from "./changes";
 import { musclesFor } from "./muscles";
 import { actType, curZones, goalRace, HARD, healthWallTime, isRunAct, planDone, planFor, planLabel, readiness, runEdit, runsOn, wallTime, wasMoved, type Zones } from "./run";
-import { DOW_NAMES, isLiftKind, kindInfo, lastSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER } from "./training";
+import { DOW_NAMES, isLiftKind, kindInfo, lastSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER, workingLifts } from "./training";
 
 export interface Suggestion { id: string; src: "plan" | "coach"; title: string; reason: string; changes: Change[]; lines: Line[]; warning?: boolean }
 /* warning: something he should know that no change here would fix. It has no changes, and can only be dismissed. */
@@ -76,7 +76,7 @@ const LEG = new Set(["quads", "hamstrings", "glutes"]);
 const legLift = (name: string) => musclesFor(name).primary.some((m) => LEG.has(m));
 /* leg sets logged on a day: it's the work that counts, whatever the day is called */
 export const legSetsDone = (db: Doc, k: string) => Math.max(
-  db.lifts.filter((x) => x.d === k && x.reps > 0 && legLift(x.lift)).length,
+  workingLifts(db).filter((x) => x.d === k && x.reps > 0 && legLift(x.lift)).length,
   (db.log[k]?.exercises || []).filter((x) => legLift(x.name)).reduce((a, x) => a + (x.done || 0), 0),
 );
 const legSetsPlanned = (db: Doc, k: string) => sessionFor(db, k).exercises.filter((x) => legLift(x.name)).reduce((a, x) => a + x.target, 0);
@@ -189,7 +189,7 @@ function afterSport(w: World): Draft | null {
 function afterLegs(w: World): Draft | null {
   for (const d of [w.today, addDays(w.today, -1)]) {
     if (legSetsDone(w.db, d) < HEAVY_SETS) continue;
-    const at = Math.max(0, ...w.db.lifts.filter((x) => x.d === d && legLift(x.lift)).map((x) => x.ts || 0));
+    const at = Math.max(0, ...workingLifts(w.db).filter((x) => x.d === d && legLift(x.lift)).map((x) => x.ts || 0));
     // when the last leg set went in, or the evening when it was logged on another day
     const end = wallTime(d + "T" + (dayKey(at) === d ? clockTime(at) : "18:00"));
     for (const k of nextDays(w, 2)) {

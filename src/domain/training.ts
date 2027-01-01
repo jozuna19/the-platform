@@ -100,7 +100,7 @@ function draftFor(db: Doc, k: string, kind: DayKind): Exercise[] {
 }
 
 /* writes the draft session into the document, ready to be edited */
-function materialize(store: Store, k: string): DayLog & { exercises: Exercise[] } {
+export function materialize(store: Store, k: string): DayLog & { exercises: Exercise[] } {
   const db = store.db;
   const s = sessionFor(db, k);
   const e = (db.log[k] ||= {});
@@ -118,15 +118,21 @@ const findExercise = (list: Exercise[], name: string) => list.find((x) => x.name
 export const setsOn = (db: Doc, name: string, d: string): Lift[] =>
   db.lifts.filter((x) => x.d === d && liftKey(x.lift) === liftKey(name)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
+/* Warm-ups are logged like any set but count toward nothing: every number worked out from sets starts from these. */
+export const workingLifts = (db: Doc): Lift[] => db.lifts.filter((x) => !x.warm);
+export const workingSetsOn = (db: Doc, name: string, d: string): Lift[] => setsOn(db, name, d).filter((x) => !x.warm);
+export const warmupsOn = (db: Doc, name: string, d: string): Lift[] => setsOn(db, name, d).filter((x) => x.warm);
+
+/* the working sets of the last session before a day; a day with only warm-ups isn't one */
 export function lastSets(db: Doc, name: string, before: string): { d: string; sets: Lift[] } | null {
   let d = "";
-  for (const x of db.lifts) if (x.d < before && x.d > d && liftKey(x.lift) === liftKey(name)) d = x.d;
-  return d ? { d, sets: setsOn(db, name, d) } : null;
+  for (const x of db.lifts) if (!x.warm && x.d < before && x.d > d && liftKey(x.lift) === liftKey(name)) d = x.d;
+  return d ? { d, sets: workingSetsOn(db, name, d) } : null;
 }
 
 export interface Prefill { wt: number; reps: number; source: "today" | "last" | "program" | "estimate" | "none" }
-/* a set that counts toward pre-filling: at least one rep, at a readable, non-negative weight */
-const isWorking = (x: Lift) => x.reps > 0 && typeof x.wt === "number" && isFinite(x.wt) && x.wt >= 0;
+/* a set that counts toward pre-filling: not a warm-up, at least one rep, at a readable, non-negative weight */
+const isWorking = (x: Lift) => !x.warm && x.reps > 0 && typeof x.wt === "number" && isFinite(x.wt) && x.wt >= 0;
 /* What the logger (and set row i, 0-based) starts at, so logging the next set is one tap:
  * 1. today's most recent working set of this exercise (whichever device or form logged it: the logger
  *    always reads the current document, so a set that arrives in a sync counts straight away),
@@ -173,14 +179,14 @@ export function prefillText(db: Doc, ex: Exercise, k: string, kind = plannedKind
 
 export function bestWeight(db: Doc, name: string): number | null {
   let best: number | null = null;
-  for (const x of db.lifts) if (liftKey(x.lift) === liftKey(name) && (best === null || x.wt > best)) best = x.wt;
+  for (const x of db.lifts) if (!x.warm && liftKey(x.lift) === liftKey(name) && (best === null || x.wt > best)) best = x.wt;
   return best;
 }
 
-/* The sets an exercise's done count stands for, oldest first: the ones its card logged (they carry an
+/* The working sets an exercise's done count stands for, oldest first: the ones its card logged (they carry an
  * id), or, for older logs, every lift of that name that day when that is not more than were ticked. */
 export function loggedSets(db: Doc, k: string, ex: Exercise): Lift[] {
-  const all = setsOn(db, ex.name, k);
+  const all = workingSetsOn(db, ex.name, k);
   if (all.length <= (ex.done || 0)) return all;
   return all.filter((x) => x.id);
 }
@@ -190,7 +196,25 @@ const newSetId = () => "s" + Date.now().toString(36) + Math.random().toString(36
 export const DOUBLE_TAP_MS = 700;
 const lastLog = new WeakMap<object, Map<string, number>>();
 
-export function logSet(store: Store, k: string, name: string, wt: number, reps: number, now = Date.now()): { pr: boolean; ignored?: boolean } {
+/* what a set can be marked with: a warm-up, and how hard it was (RPE, null for not recorded) */
+export interface SetMarks { warm?: boolean; rpe?: number | null }
+/* the RPE choices, hardest first: 10, 9.5, ... 1 */
+export const RPES = Array.from({ length: 19 }, (_, i) => 10 - i / 2);
+const marked = (x: Lift, warm: boolean, rpe: number | null): Lift => {
+  const { warm: _w, rpe: _r, ...set } = x;
+  return { ...set, ...(warm ? { warm: true as const } : {}), ...(rpe !== null && RPES.includes(rpe) ? { rpe } : {}) };
+};
+
+/* A set logged without a card (the Strength log). Not tied to a card, so it has no id. */
+export function logLoose(store: Store, k: string, lift: string, wt: number, reps: number, marks: SetMarks = {}): { pr: boolean } {
+  const best = bestWeight(store.db, lift);
+  store.db.lifts.push(marked({ lift, wt, reps, d: k, ts: store.stamp() }, !!marks.warm, marks.rpe ?? null));
+  store.save();
+  return { pr: !marks.warm && best !== null && wt > best };
+}
+
+/* A warm-up is logged on the card but isn't one of its sets: done and the target stay as they are. */
+export function logSet(store: Store, k: string, name: string, wt: number, reps: number, now = Date.now(), marks: SetMarks = {}): { pr: boolean; ignored?: boolean } {
   const seen = lastLog.get(store) || new Map<string, number>();
   lastLog.set(store, seen);
   const tap = k + "|" + liftKey(name);
@@ -202,22 +226,26 @@ export function logSet(store: Store, k: string, name: string, wt: number, reps: 
   seen.set(tap, now);
   const best = bestWeight(store.db, ex.name);
   const ts = store.stamp();
-  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts, id: newSetId() });
+  store.db.lifts.push(marked({ lift: ex.name, wt, reps, d: k, ts, id: newSetId() }, !!marks.warm, marks.rpe ?? null));
   ex.rev = ts; // the card is as new as its newest set, so a delete made before this set can't take it away
-  if (ex.done >= ex.target) ex.target = ex.done + 1;
-  ex.done += 1;
+  if (!marks.warm) {
+    if (ex.done >= ex.target) ex.target = ex.done + 1;
+    ex.done += 1;
+  }
   store.save();
-  return { pr: best !== null && wt > best };
+  return { pr: !marks.warm && best !== null && wt > best };
 }
 
-/* Removes the last set this exercise's card logged on this day: exactly that lift (it carries the set id
- * logSet gave it), never one logged from the Strength log or by the coach. An untagged lift can't be tied
+/* Removes the last set this exercise's card logged on this day, a warm-up included: exactly that lift (it carries
+ * the set id logSet gave it), never one logged from the Strength log or by the coach. An untagged lift can't be tied
  * to the card, so for older checkmarks only the count drops and every lift stays. */
 export function undoSet(store: Store, k: string, name: string) {
   const ex = findExercise(store.db.log[k]?.exercises || [], name);
-  if (!ex || ex.done < 1) return;
+  if (!ex) return;
   const tracked = setsOn(store.db, ex.name, k).filter((x) => x.id);
   const record = tracked[tracked.length - 1];
+  if (record?.warm) { store.remove("lifts", (db) => db.lifts, record); return; }
+  if (ex.done < 1) return;
   uncount(store.db.log[k], ex);
   if (record) store.remove("lifts", (db) => db.lifts, record);
   else store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
@@ -226,8 +254,11 @@ export function undoSet(store: Store, k: string, name: string) {
 /* One set less on a card. A set logged past the program had raised the target; taking one away brings it back
  * down (never under the program), so the progression cue doesn't wait for a set nobody planned. */
 function uncount(day: DayLog, ex: Exercise) {
-  ex.done -= 1;
   day.finished = false;
+  takeOne(ex);
+}
+function takeOne(ex: Exercise) {
+  ex.done -= 1;
   const planned = ex.scheme ? schemeTarget(ex.scheme) : ex.target;
   if (ex.target > planned) ex.target = Math.max(planned, ex.done);
 }
@@ -292,18 +323,27 @@ export function readSet(wt: string, reps: string): { wt: number; reps: number } 
   return validSet(set.wt, set.reps) ? set : null;
 }
 
-/* Changes a logged set's weight or reps in place. A set with an id stays the same record everywhere; the values
- * it had get a tombstone for devices that key it by them (an older build, or any set without an id). */
-export function editSet(store: Store, record: Lift, wt: number, reps: number): boolean {
+/* Changes a logged set's weight, reps or marks in place; a mark left out stays as it is. A set with an id stays the
+ * same record everywhere; the values it had get a tombstone for devices that key it by them (an older build, or any
+ * set without an id). Marking a set as a warm-up takes it off its card's done count, and unmarking puts it back.
+ * A finished workout stays finished: what he did that day is the same. */
+export function editSet(store: Store, record: Lift, wt: number, reps: number, marks: SetMarks = {}): boolean {
   if (!validSet(wt, reps)) return false;
-  const list = store.db.lifts, i = findSet(store.db, record);
+  const db = store.db, list = db.lifts, i = findSet(db, record);
   if (i < 0) return false;
-  if (list[i].wt === wt && list[i].reps === reps) return true;
-  const next: Lift = { ...list[i], wt, reps };
-  if (next.id) Sync.retireLegacyKey(store.db, "lifts", list, i, next);
-  else Sync.forget(store.db, "lifts", list, i);
+  const cur = list[i], next = marked({ ...cur, wt, reps }, marks.warm ?? !!cur.warm, marks.rpe === undefined ? cur.rpe ?? null : marks.rpe);
+  if (Sync.same(cur, next)) return true;
+  const ex = !cur.warm === !next.warm ? undefined : cardOf(db, cur);
+  const counted = !!ex && ex.done > 0 && loggedSets(db, cur.d, ex).includes(cur);
+  if (next.id) Sync.retireLegacyKey(db, "lifts", list, i, next);
+  else if (cur.wt !== wt || cur.reps !== reps) Sync.forget(db, "lifts", list, i);
   next.rev = store.stamp() + 1;
   list.splice(i, 1, next);
+  if (ex && next.warm && counted) takeOne(ex);
+  else if (ex && !next.warm && next.id) {
+    ex.done += 1;
+    ex.target = Math.max(ex.target, ex.done);
+  }
   store.save();
   return true;
 }
@@ -339,12 +379,15 @@ export function addExercise(store: Store, k: string, name: string, scheme = "3 Ã
   return e.kind ?? null;
 }
 
-/* Removes an exercise from the day, along with the sets it logged, so the Strength log and the session
+/* every set an exercise's card shows: its warm-ups, then the working sets it counts */
+export const cardSets = (db: Doc, k: string, ex: Exercise): Lift[] => [...warmupsOn(db, ex.name, k), ...loggedSets(db, k, ex)];
+
+/* Removes an exercise from the day, along with the sets it logged (warm-ups too), so the Strength log and the session
  * never disagree. Returns how many sets went with it. */
 export function removeExercise(store: Store, k: string, name: string): number {
   const record = findExercise(materialize(store, k).exercises, name);
   if (!record) return 0;
-  const sets = loggedSets(store.db, k, record);
+  const sets = cardSets(store.db, k, record);
   for (const x of sets) {
     const i = store.db.lifts.findIndex((y) => Sync.same(y, x));
     if (i >= 0) { Sync.forget(store.db, "lifts", store.db.lifts, i); store.db.lifts.splice(i, 1); }
@@ -387,7 +430,7 @@ export function setKind(store: Store, k: string, kind: DayKind) {
   if (before !== kind && hadSession) {
     const list = e.exercises || [];
     for (let i = list.length - 1; i >= 0; i--) {
-      if ((list[i].done || 0) > 0) continue;
+      if ((list[i].done || 0) > 0 || warmupsOn(db, list[i].name, k).length) continue;
       Sync.forget(db, path, list, i);
       list.splice(i, 1);
     }
@@ -417,6 +460,7 @@ export function toggleCardio(store: Store, k: string) {
 export function toggleFinished(store: Store, k: string) {
   const e = materialize(store, k);
   e.finished = !e.finished;
+  if (e.finished) e.finishedAt = store.stamp();
   store.save();
 }
 
@@ -490,7 +534,7 @@ export function priorityVolume(db: Doc, k: string): PriorityRow[] {
     const c = credit(lift);
     for (const m of Object.keys(c) as PriorityMuscle[]) if (m in to) to[m] += (c[m] || 0) * sets;
   };
-  for (const x of db.lifts) if (days.has(x.d) && x.reps > 0) add(sums, x.lift, 1);
+  for (const x of workingLifts(db)) if (days.has(x.d) && x.reps > 0) add(sums, x.lift, 1);
   for (const d of week) for (const x of sessionFor(db, d).exercises) add(planned, x.name, x.target || 0);
   return PRIORITY.map((p) => ({ ...p, sets: sums[p.key], progress: Math.min(1, sums[p.key] / p.lo), planned: planned[p.key] }));
 }
@@ -527,7 +571,7 @@ export function progressionCue(db: Doc, ex: { name: string; scheme?: string; tar
   const m = (ex.scheme || "").match(SCHEME_RE);
   if (!m || m[4]) return null; // no rep scheme, or a timed one (planks, seconds)
   const lo = +m[2], hi = m[3] ? Math.max(+m[3], lo) : lo;
-  const today = setsOn(db, ex.name, k).filter((x) => x.reps > 0);
+  const today = workingSetsOn(db, ex.name, k).filter((x) => x.reps > 0);
   const judged = today.length ? { sets: today, label: "Today" } : (() => {
     const last = lastSets(db, ex.name, k);
     const sets = last ? last.sets.filter((x) => x.reps > 0) : [];

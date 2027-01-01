@@ -19,7 +19,7 @@ import { Onboarding } from "./views/Onboarding";
 import { Run } from "./views/Run";
 import { RunDetail } from "./views/RunDetail";
 import {
-  CalendarSheet, FeelSheet, MuscleSheet, PickerSheet, PlanSheet, QuickLogSheet, RunLogSheet, SettingsSheet, ShoeSheet, WeightSheet,
+  CalendarSheet, FeelSheet, MuscleSheet, PickerSheet, PlanSheet, QuickLogSheet, RunLogSheet, SettingsSheet, ShoeSheet, StreakSheet, SupersetSheet, WeightSheet,
 } from "./views/sheets";
 import { UndoBar } from "./views/suggestions";
 import { Today } from "./views/Today";
@@ -28,7 +28,7 @@ import { Train } from "./views/Train";
 const VIEWS = { today: Today, train: Train, run: Run, fuel: Fuel };
 const SHEETS: Record<string, (props: any) => JSX.Element> = {
   settings: SettingsSheet, calendar: CalendarSheet, quicklog: QuickLogSheet, weight: WeightSheet, runlog: RunLogSheet, feel: FeelSheet,
-  picker: PickerSheet, muscle: MuscleSheet, plan: PlanSheet, shoe: ShoeSheet, run: RunDetail, onboarding: Onboarding, coach: CoachSheet,
+  streaks: StreakSheet, superset: SupersetSheet, picker: PickerSheet, muscle: MuscleSheet, plan: PlanSheet, shoe: ShoeSheet, run: RunDetail, onboarding: Onboarding, coach: CoachSheet,
   amount: AmountSheet, quickadd: QuickAddSheet, aifood: AiFoodSheet, savemeal: SaveMealSheet, foodedit: FoodEditSheet, targets: TargetsSheet, recipe: RecipeSheet, digest: DigestSheet,
 };
 

@@ -18,6 +18,11 @@ class_name = "HealthStore"
 name = "STATE_STORE"
 class_name = "StateStore"
 
+# Posts finished sessions to Strava one at a time and remembers which went out, so none is posted twice.
+[[durable_objects.bindings]]
+name = "POST_LEDGER"
+class_name = "PostLedger"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["HealthStore"]
@@ -25,6 +30,10 @@ new_sqlite_classes = ["HealthStore"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["StateStore"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["PostLedger"]
 
 [vars]
 # The GitHub Pages origin allowed to call this API (CORS).

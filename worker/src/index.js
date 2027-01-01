@@ -13,11 +13,14 @@
  *   POST /health     -> merge a Health Auto Export or Shortcut push (see worker/HEALTH.md)
  *
  * Strava (tokens live ONLY in KV, never on the phone):
- *   POST /strava/connect     -> { url } to send the browser to (state nonce stored in KV)
- *   GET  /strava/callback    -> Strava redirects here (no Bearer; state-checked), stores tokens,
+ *   POST /strava/connect     -> { url } to send the browser to (state nonce stored in KV). {write:true} also asks for
+ *                               activity:write, which posting needs
+ *   GET  /strava/callback    -> Strava redirects here (no Bearer; state-checked), stores tokens and the granted scope,
  *                               then bounces back to the app with ?strava=connected|error
- *   GET  /strava/status      -> { connected, athlete, expiresAt }
- *   GET  /strava/activities  -> normalized activities, last N days (?days=70&force=1), 3-min KV cache
+ *   GET  /strava/status      -> { connected, athlete, expiresAt, canPost }
+ *   GET  /strava/activities  -> normalized activities, last N days (?days=70&force=1), 3-min KV cache, and canPost
+ *   POST /strava/post        -> posts one finished session, once (see strava.js). Nothing is sent unless the synced
+ *                               settings say posting is on and activity:write was granted. Always 200 {ok, reason}
  *   POST /strava/disconnect  -> forgets the tokens
  *
  * Secrets (wrangler secret put): ANTHROPIC_API_KEY, APP_TOKEN, STRAVA_CLIENT_SECRET
@@ -29,13 +32,12 @@ import {
   COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, NO_DASHES, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem,
 } from "./prompts.js";
 import { APP_HEADER, REV_HEADER, StateStore, stateFallback } from "./state.js";
+import { canPost, canPostNow, PostLedger, postSession, READ_SCOPE, readSession, STRAVA_ACTS, STRAVA_KEY, STRAVA_TOKEN_URL, stravaToken, WRITE_SCOPE } from "./strava.js";
 import { CHAT_TOOLS, isClientTool, LEGACY_NOTE, LEGACY_RESULT, LEGACY_TOOLS } from "./tools.js";
 
-export { HealthStore, StateStore };
+export { HealthStore, PostLedger, StateStore };
 
 const BRAIN_KEY = "brain:john";   // Rocky's coach-brain (markdown pushed from John's Mac; injected into every coach call, prompt-cached)
-const STRAVA_KEY = "strava:john"; // OAuth tokens (access/refresh/expires_at)
-const STRAVA_ACTS = "strava:acts"; // short-lived cache of normalized activities
 const STRAVA_CACHE_MS = 3 * 60 * 1000;
 
 function cors(env) {
@@ -139,8 +141,7 @@ function systemWithBrain(base, brain, live) {
   return blocks;
 }
 
-/* ---------------- Strava ---------------- */
-const STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token";
+/* ---------------- Strava (tokens and posting: strava.js) ---------------- */
 
 function normAct(a) {
   const mi = (a.distance || 0) / 1609.34;
@@ -218,23 +219,16 @@ async function stravaDetail(env, id) {
 // What Rocky gets when he asks for a run's detail (no raw streams, they are for charts).
 function detailForCoach(x) { if (!x) return null; const c = { ...x }; delete c.streams; return c; }
 
-// Returns the stored token set, refreshing it first if it is (about to be) expired.
-async function stravaToken(env) {
-  const raw = await env.PLATFORM_STATE.get(STRAVA_KEY);
-  if (!raw) return null;
-  let t = JSON.parse(raw);
-  if (((t.expires_at || 0) * 1000) < Date.now() + 60 * 1000) {
-    const r = await fetch(STRAVA_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: env.STRAVA_CLIENT_ID, client_secret: env.STRAVA_CLIENT_SECRET, grant_type: "refresh_token", refresh_token: t.refresh_token }),
-    });
-    if (!r.ok) throw new Error("strava refresh " + r.status + ": " + (await r.text()).slice(0, 200));
-    const n = await r.json();
-    t = { ...t, access_token: n.access_token, refresh_token: n.refresh_token || t.refresh_token, expires_at: n.expires_at };
-    await env.PLATFORM_STATE.put(STRAVA_KEY, JSON.stringify(t));
-  }
-  return t;
+/* /state, one writer at a time with a revision check (state.js) */
+const stateRequest = (env, method, headers, body) => (env.STATE_STORE
+  ? env.STATE_STORE.get(env.STATE_STORE.idFromName("john")).fetch("https://state-store/", { method, headers, body })
+  : stateFallback(new Request("https://state-store/", { method, headers, body }), env));
+/* Is posting to Strava on in the synced settings? The cloud copy has the say, so a device that missed him turning it
+ * off can't post. */
+async function postingOn(env) {
+  const r = await stateRequest(env, "GET"), doc = await r.json();
+  const s = doc && doc.settings && doc.settings.stravaPost;
+  return !!s && s.on === true;
 }
 
 function athleteOf(t) {
@@ -479,7 +473,8 @@ export default {
         });
         if (!r.ok) return bounce("error");
         const tok = await r.json();
-        await env.PLATFORM_STATE.put(STRAVA_KEY, JSON.stringify(tok));
+        // what he allowed comes back on this redirect, not with the tokens; he can untick any of it
+        await env.PLATFORM_STATE.put(STRAVA_KEY, JSON.stringify({ ...tok, scope: url.searchParams.get("scope") || "" }));
         await env.PLATFORM_STATE.delete(STRAVA_ACTS);
         return bounce("connected");
       } catch (e) { return bounce("error"); }
@@ -490,11 +485,12 @@ export default {
     try {
       if (url.pathname === "/strava/connect" && request.method === "POST") {
         if (!env.STRAVA_CLIENT_ID || !env.STRAVA_CLIENT_SECRET) return json({ error: "strava not configured" }, 500, env);
+        const write = ((await request.json().catch(() => null)) || {}).write === true;
         const state = crypto.randomUUID();
         await env.PLATFORM_STATE.put("strava:state:" + state, "1", { expirationTtl: 600 });
         const authUrl = "https://www.strava.com/oauth/authorize?" + new URLSearchParams({
           client_id: env.STRAVA_CLIENT_ID, redirect_uri: url.origin + "/strava/callback",
-          response_type: "code", approval_prompt: "auto", scope: "read,activity:read_all", state,
+          response_type: "code", approval_prompt: write ? "force" : "auto", scope: READ_SCOPE + (write ? "," + WRITE_SCOPE : ""), state,
         });
         return json({ url: authUrl }, 200, env);
       }
@@ -502,13 +498,22 @@ export default {
         const raw = await env.PLATFORM_STATE.get(STRAVA_KEY);
         if (!raw) return json({ connected: false }, 200, env);
         const t = JSON.parse(raw);
-        return json({ connected: true, athlete: athleteOf(t), expiresAt: t.expires_at || null }, 200, env);
+        return json({ connected: true, athlete: athleteOf(t), expiresAt: t.expires_at || null, canPost: canPost(t) }, 200, env);
       }
       if (url.pathname === "/strava/activities" && request.method === "GET") {
         const days = Math.min(400, Math.max(7, parseInt(url.searchParams.get("days") || "70", 10) || 70));
         const force = url.searchParams.get("force") === "1";
         const out = await stravaActivities(env, days, force);
-        return json(out || { connected: false }, 200, env);
+        return json(out ? { ...out, canPost: await canPostNow(env) } : { connected: false }, 200, env);
+      }
+      if (url.pathname === "/strava/post" && request.method === "POST") {
+        // never a 401 or 403: to the app that means its own sync token was rejected
+        try {
+          const s = readSession(await request.json().catch(() => null));
+          if (!s) return json({ ok: false, reason: "bad" }, 200, env);
+          if (!(await postingOn(env))) return json({ ok: false, reason: "off" }, 200, env);
+          return json(await postSession(env, s), 200, env);
+        } catch (e) { return json({ ok: false, reason: "failed" }, 200, env); }
       }
       if (url.pathname.startsWith("/strava/activity/") && request.method === "GET") {
         const id = Number(url.pathname.split("/").pop());
@@ -546,10 +551,7 @@ export default {
         return json(card, 200, env);
       }
       if (url.pathname === "/state" && (request.method === "GET" || request.method === "PUT")) {
-        // one writer at a time, with a revision check (state.js)
-        const r = env.STATE_STORE
-          ? await env.STATE_STORE.get(env.STATE_STORE.idFromName("john")).fetch("https://state-store/", { method: request.method, headers: request.headers, body: request.method === "PUT" ? await request.text() : undefined })
-          : await stateFallback(request, env);
+        const r = await stateRequest(env, request.method, request.headers, request.method === "PUT" ? await request.text() : undefined);
         const headers = { "Content-Type": "application/json", ...cors(env) };
         const rev = r.headers.get(REV_HEADER);
         if (rev != null) headers[REV_HEADER] = rev;
