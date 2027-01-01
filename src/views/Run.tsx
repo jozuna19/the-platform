@@ -6,7 +6,7 @@ import {
   planDone, planFor, planLabel, planPhase, planShort, planSpan, planWeek, predictSec, runFitness, runsOn, shoeMiles, shoesOf, defaultShoeId,
   editShoes, setDefaultShoe, stepTxt, upcomingRaces, watchTxt, weekMiles, ZONE_NAME, zoneTxt, RUN_TYPE, splitRun, type Zones,
 } from "../domain/run";
-import { chosenKind, DAY_KINDS, plannedKind, SPLIT } from "../domain/training";
+import { kindInfo, plannedKind, ROLE_LABEL, splitDay } from "../domain/training";
 import { BUILD_WEEKS, MARATHON_TITLE, marathonSnapshot, buildWeekText, HILL_WINDOW_DAYS, RACE_FT_PER_MI, RACE_GAIN_FT, RACE_MI } from "../domain/marathon";
 import type { ManualRun, PlannedRun } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -16,6 +16,7 @@ import { WeekStrip } from "../ui/WeekStrip";
 import { DebriefText } from "./debrief";
 import { BodyInsights, Insights } from "./Insights";
 import { CoachCardView, FeelCheckin, ReadinessCard } from "./shared";
+import { PlanUpdates } from "./suggestions";
 
 const short = { weekday: "short", month: "numeric", day: "numeric" } as const;
 
@@ -120,7 +121,7 @@ function TodayRun({ day }: { day: string }) {
   const now = useAtom(today);
   const db = store.db, p = planFor(db, day), done = p ? planDone(store.strava, p) : null;
   const zones = curZones(db, store.strava, day);
-  const kind = plannedKind(db, day), info = kind ? DAY_KINDS[kind] : null;
+  const kind = plannedKind(db, day), info = kind ? kindInfo(db, kind) : null;
   const extra = !p ? runsOn(store.strava, day) : [];
   const open = splitRun(db, day);
   const sub = open
@@ -154,15 +155,15 @@ function WeekPlan({ day }: { day: string }) {
   const monday = mondayOf(day);
   const days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   const p = planFor(db, sel), runs = runsOn(store.strava, sel), open = splitRun(db, sel);
-  const kind = chosenKind(db, sel) ?? plannedKind(db, sel), info = kind ? DAY_KINDS[kind] : null;
+  const kind = plannedKind(db, sel), info = kind ? kindInfo(db, kind) : null;
   return (
     <Card title="This week">
       <div class="week-days">
         {days.map((k) => {
           const q = planFor(db, k), done = q ? !!planDone(store.strava, q) : false;
-          const k2 = chosenKind(db, k) ?? plannedKind(db, k);
+          const k2 = plannedKind(db, k), lift = k2 ? kindInfo(db, k2) : null;
           const open = splitRun(db, k);
-          const label = q ? planShort(q) : open ? SPLIT[dowOf(k)].label : k2 && !DAY_KINDS[k2].rest ? DAY_KINDS[k2].short : "–";
+          const label = q ? planShort(q) : open ? ROLE_LABEL[splitDay(db, dowOf(k)).role] : lift && !lift.rest ? lift.short : "–";
           return (
             <button key={k} class="day" data-tone={q || open ? "run" : "rest"} data-done={done || undefined} aria-current={k === day ? "date" : undefined} aria-pressed={k === sel} onClick={() => setPicked(k)}>
               <span class="day-l">{"SMTWTFS"[dowOf(k)]}</span><span class="day-n mono">{+k.slice(8)}</span><span class="day-k">{label}</span><span class="day-mark" />
@@ -363,6 +364,7 @@ export function Run() {
         <WeekStrip />
         <RaceStrip day={day} />
         <PlanProgress day={day} />
+        <PlanUpdates areas={["run", "week"]} />
         <MarathonCard />
         <ReadinessCard />
         {!onboarded && (

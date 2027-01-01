@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
-import { closeSheet } from "../data/app";
+import { closeSheet, toastMessage } from "../data/app";
+import { useAtom } from "./atom";
 import { attachSwipe, dialogCount, openDialog } from "./dialog";
 import { Icon } from "./icons";
 import { stepperValue } from "./input";
@@ -56,6 +57,17 @@ export function Sheet({ title, sub, children, full, actions, onClose = closeShee
         </header>
         <div class="sheet-body">{children}</div>
       </div>
+    </div>
+  );
+}
+
+/* the message at the top of the screen, with a button when it can be taken back */
+export function Toast() {
+  const message = useAtom(toastMessage), action = message?.action;
+  return (
+    <div class="toast" role="status" data-on={message ? true : undefined} data-action={action ? true : undefined}>
+      <span>{message?.text}</span>
+      {action && <button type="button" onClick={() => { toastMessage.set(null); action.run(); }}>{action.label}</button>}
     </div>
   );
 }

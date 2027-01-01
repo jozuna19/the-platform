@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { Sync } from "../src/data/sync";
 import type { Exercise, Lift } from "../src/data/types";
 import { BAR_LB, fmtPlates, isBarbellLift, PLATES, plateLoad } from "../src/domain/plates";
-import { addExercise, logSet, prefill, prescribedSets, progressionCue, PROGRAM, sessionFor, LIBRARY } from "../src/domain/training";
+import { addExercise, logSet, prefill, prescribedSets, progressionCue, sessionFor, LIBRARY } from "../src/domain/training";
 import { clone, doc, localStore } from "./pr3-helpers";
 
 const MON = "2026-12-28", LAST = "2026-12-21", BEFORE = "2026-12-14";
@@ -208,7 +208,7 @@ describe("barbell detection", () => {
   });
   test("the program's own lifts: barbell ones show, the rest skip", () => {
     const shows = new Set(["Back Squat", "Bench", "Overhead Press", "Barbell Row", "Romanian Deadlift"]);
-    for (const item of Object.values(PROGRAM).flat()) expect(isBarbellLift(item!.name, item!.scheme), item!.name).toBe(shows.has(item!.name));
+    for (const item of Object.values(Sync.DEFAULT_PROGRAMS).flatMap((d) => d.items)) expect(isBarbellLift(item.name, item.scheme), item.name).toBe(shows.has(item.name));
     const lib = new Set(Object.values(LIBRARY).flat().filter((n) => isBarbellLift(n)));
     expect([...lib].sort()).toEqual(["Back Squat", "Barbell Row", "Bench", "Front Squat", "Overhead Press", "Romanian Deadlift"]);
   });

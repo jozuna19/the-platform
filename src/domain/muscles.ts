@@ -1,6 +1,6 @@
-import type { DayKind, Doc, RunType } from "../data/types";
+import type { BuiltinKind, DayKind, Doc, RunType } from "../data/types";
 import { addDays } from "./dates";
-import { chosenKind, LIBRARY, PROGRAM, sessionFor, setsOn } from "./training";
+import { allItems, chosenKind, LIBRARY, sessionFor, setsOn } from "./training";
 
 /* Order matters: the 3D mesh stores 1 + this index on every vertex (0 is unlabelled body). */
 export const MUSCLES = ["upperChest", "lats", "delts", "biceps", "triceps", "core", "quads", "hamstrings", "glutes", "calves"] as const;
@@ -44,7 +44,8 @@ export function musclesFor(exercise: string): Targets {
   return RULES.find(([re]) => re.test(n))?.[1] ?? t([]);
 }
 
-const KIND: Record<DayKind, Targets> = {
+/* for a built-in day with no exercises to read the muscles from */
+const KIND: Record<BuiltinKind, Targets> = {
   legs: t(["quads", "glutes", "hamstrings", "calves"], ["core"]),
   push: t(["upperChest", "delts", "triceps"], ["core"]),
   pull: t(["lats", "biceps"], ["delts", "core"]),
@@ -70,7 +71,7 @@ function merge(lists: Targets[]): Targets {
 export function dayMuscles(db: Doc, k: string, kind: DayKind | null): Targets {
   const session = sessionFor(db, k);
   if (session.exercises.length) return merge(session.exercises.map((x) => musclesFor(x.name)));
-  return kind ? KIND[kind] : t([]);
+  return (kind && KIND[kind as BuiltinKind]) || t([]);
 }
 
 /* what was trained in the two days before k */
@@ -92,6 +93,6 @@ export function muscleStatus(db: Doc, muscle: Muscle, k: string) {
   const week = addDays(k, -6);
   const sets = db.lifts.filter((x) => x.d >= week && x.d <= k && hits(x.lift)).length;
   const today = sessionFor(db, k).exercises.filter((x) => hits(x.name)).map((x) => ({ name: x.name, done: setsOn(db, x.name, k).length, target: x.target }));
-  const all = [...new Set([...Object.values(PROGRAM).flat().map((x) => x!.name), ...Object.values(LIBRARY).flat()])];
+  const all = [...new Set([...allItems(db).map((x) => x.name),...Object.values(LIBRARY).flat()])];
   return { lastDay, sets, today, library: all.filter(hits).slice(0, 6) };
 }

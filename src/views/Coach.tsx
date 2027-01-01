@@ -7,6 +7,7 @@ import { Icon } from "../ui/icons";
 import { Sheet, Stat } from "../ui/kit";
 import { draft, mic, preview, send, speakOnDevice, stopVoice, thinking, toggleConversation, unlockAudio } from "./coachSession";
 import { dayBudget } from "./Fuel";
+import { PlanUpdates, UndoBar } from "./suggestions";
 
 const CHIPS = ["Should I run today?", "How's my running week looking?", "How much protein do I have left?", "What's my workout today?", "Am I overdoing it?", "What should I eat for dinner?"];
 const ELEVEN_PREF = ["Brian", "Daniel", "George", "Adam", "Bill", "Chris", "Eric", "Roger", "Liam", "Will", "Callum", "Charlie"];
@@ -107,7 +108,9 @@ export function CoachSheet({ send: opening }: { send?: string }) {
           </div>
         )}
         {busy && !voice && <div class="msg thinking" data-role="coach">Rocky is thinking…</div>}
+        {!busy && !voice && <PlanUpdates coach />}
       </div>
+      <UndoBar inline />
       <form class="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <button type="button" class="iconbtn" data-state={state} aria-label={state === "idle" ? "Talk to Rocky" : "Stop"} onClick={toggleConversation}><Icon name="mic" /></button>
         <textarea rows={1} aria-label="Message" placeholder={state === "listening" ? "Listening…" : "Message Rocky"} value={text}

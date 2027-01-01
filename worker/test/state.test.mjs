@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
-import { StateStore } from "../src/state.js";
+import { dayInNewYork } from "../src/health.js";
+import { APP_HEADER, SPLIT_APP, StateStore } from "../src/state.js";
 import { COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, JOHN_PROFILE, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem } from "../src/prompts.js";
 
 function fakeEnv({ initial, binding = true } = {}) {
@@ -220,7 +221,7 @@ test("/ai/debrief sends the profile, and an old-version cached debrief is regene
 });
 
 test("an old-version cached insights card is regenerated", async () => {
-  const day = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const day = dayInNewYork(Date.now());
   const { calls, kv } = await captured("/ai/insights", {}, { ["insights:" + day]: JSON.stringify({ day, headline: "Old" }) });
   assert.equal(calls.length, 1);
   assert.ok(kv.has("insights:v" + PROMPT_VERSION + ":" + day));

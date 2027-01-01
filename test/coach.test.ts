@@ -90,7 +90,9 @@ describe("chatTurn", () => {
     const store = coachStore(async () => ok({ reply: "Done", actions: [{ tool: "edit_race", input: { name: "X", date: "2027-01-01" } }, null, { tool: "log_weight", input: { lb: 239 } }] }));
     const turn = await chatTurn(store, D1);
     expect(turn.ok).toBe(true);
-    expect(turn.reply).toBe("Done");
+    // the race is only a suggestion, so a backend that said "Done" before hearing back is corrected
+    expect(turn.reply).toBe("Done\n\nTo be clear: the plan change is a suggestion until you accept it.");
+    expect(store.db.races).toEqual({});
     expect(store.db.weights.map((w) => w.v)).toEqual([239]);
   });
 });

@@ -1,14 +1,16 @@
 import type { Doc, Food, Health, Macros, MealSlot, PlannedRun, SavedMeal, Targets } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
-import { addDays, dowOf } from "./dates";
-import { chosenKind, DAY_KINDS } from "./training";
+import { addDays, hourOf } from "./dates";
+import { chosenKind, suggestedKind } from "./training";
 
 export const DEFAULT_TARGETS: { train: Targets; rest: Targets } = {
   train: { cal: 2400, p: 200, c: 240, f: 70, fib: 30 },
   rest: { cal: 2400, p: 200, c: 240, f: 70, fib: 30 },
 };
 export const STEP_GOAL = 10000;
+/* his daily step goal: the one he or the coach set, else 10,000 */
+export const stepGoal = (db: Doc): number => { const n = db.settings?.stepTarget; return typeof n === "number" && n > 0 ? n : STEP_GOAL; };
 export const MEALS: [MealSlot, string][] = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"], ["snack", "Snacks"]];
 
 /* John's everyday staples. `per` is one serving as written in `serving`; one tap logs exactly that. */
@@ -45,9 +47,9 @@ export function stapleFood(s: Staple, servings = 1): Omit<Food, "ts"> {
 export function dayType(db: Doc, k: string, planned: PlannedRun | null): "train" | "rest" {
   if (db.dtype[k]) return db.dtype[k];
   const kind = chosenKind(db, k);
-  if (kind) return DAY_KINDS[kind].rest ? "rest" : "train";
+  if (kind) return kind === "rest" ? "rest" : "train";
   if (planned) return "train";
-  return dowOf(k) === 0 ? "rest" : "train";
+  return suggestedKind(db, k) === "rest" ? "rest" : "train"; // the split's rest day
 }
 export const targetsFor = (db: Doc, type: "train" | "rest"): Targets => db.settings.targets?.[type] ?? DEFAULT_TARGETS[type];
 
@@ -125,7 +127,7 @@ export function proteinGap(db: Doc, k: string, calLeft: number) {
 }
 
 export const mealForHour = (h: number): MealSlot => (h < 11 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack");
-export const mealOf = (x: Food): MealSlot => x.meal || mealForHour((x.ts ? new Date(x.ts) : new Date()).getHours());
+export const mealOf = (x: Food): MealSlot => x.meal || mealForHour(hourOf(x.ts || Date.now()));
 
 /* A new food entry's id: stable across edits, unique across devices. */
 export const newFoodId = () => "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -139,7 +141,7 @@ export function addFoods(store: Store, k: string, items: Omit<Food, "ts">[], src
     const now = Date.now();
     items.forEach((x, i) => list.push({
       name: x.name, amt: x.amt || "", cal: +x.cal || 0, protein: +x.protein || 0, carbs: +(x.carbs ?? 0) || 0,
-      fat: +(x.fat ?? 0) || 0, fiber: +(x.fiber ?? 0) || 0, meal: x.meal || mealForHour(new Date(now).getHours()), src, ts: now + i,
+      fat: +(x.fat ?? 0) || 0, fiber: +(x.fiber ?? 0) || 0, meal: x.meal || mealForHour(hourOf(now)), src, ts: now + i,
       id: newFoodId(),
     }));
   });

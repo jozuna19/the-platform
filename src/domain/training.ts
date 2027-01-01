@@ -1,92 +1,11 @@
-import type { DayKind, DayLog, Doc, Exercise, Lift, RunType } from "../data/types";
+import type { DayKind, DayLog, Doc, Exercise, Lift, LiftPlanEdit, PriorityMuscle, ProgramItem } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
 import { dowOf, weekOf } from "./dates";
+import { allItems, isDayKind, isLiftKind, kindInfo, programItems, splitDay } from "./program";
 
-export interface KindInfo { name: string; short: string; tag: string; focus: string; type?: string; cardio?: boolean; rest?: boolean; note?: string }
-
-export const DAY_KINDS: Record<DayKind, KindInfo> = {
-  push: { name: "Push", short: "Push", type: "upper", tag: "Chest · shoulders · triceps", focus: "Heavy pressing 2 reps shy of failure. Accessories closer to failure." },
-  pull: { name: "Pull", short: "Pull", type: "upper", tag: "Back · biceps", focus: "Row and pull with intent. Leave 1-2 in the tank on the heavy rows." },
-  legs: { name: "Lower", short: "Lower", type: "lower", tag: "Quads · hams · glutes · calves", focus: "Main lifts stop 2 reps short. Heavy legs from running? Drop a set, not the session." },
-  arms: { name: "Shoulders & Arms", short: "Arms", type: "arms", tag: "Delts · biceps · triceps", focus: "Pump work. Moderate loads, full range." },
-  full: { name: "Full body", short: "Full", type: "full", tag: "A bit of everything", focus: "One big lift per pattern, then accessories." },
-  /* kept for days logged by older builds; no longer offered */
-  soccer: { name: "Conditioning", short: "Cardio", cardio: true, tag: "Conditioning", focus: "Conditioning session. Electrolytes before, hydrate well." },
-  rest: { name: "Rest", short: "Rest", rest: true, tag: "Recovery", focus: "No lifting. Hit protein, get your steps." },
-};
-export const KIND_ORDER: DayKind[] = ["legs", "push", "pull", "arms", "full", "rest"];
-/* true for a kind this build can draw; a bad import or an older build can leave anything in log[day].kind */
-export const isDayKind = (k: unknown): k is DayKind => typeof k === "string" && Object.prototype.hasOwnProperty.call(DAY_KINDS, k);
-export const isLiftKind = (k: DayKind | null | undefined): k is DayKind => isDayKind(k) && !DAY_KINDS[k].rest && !DAY_KINDS[k].cardio;
-
-/* The weekly split, Monday first. A suggestion: whatever he picks for a day wins. */
-export interface SplitDay { label: string; kind?: DayKind; run?: RunType }
-export const SPLIT: Record<number, SplitDay> = {
-  1: { label: "Lower", kind: "legs" },
-  2: { label: "Push", kind: "push" },
-  3: { label: "Tempo", run: "tempo" },
-  4: { label: "Pull", kind: "pull" },
-  5: { label: "Easy", run: "easy" },
-  6: { label: "Long", run: "long" },
-  0: { label: "Rest", kind: "rest" },
-};
-
-/* The split's run days, Monday first: the one source of truth for which days the run plan may use.
- * [{ dow: 3, type: "tempo" }, { dow: 5, type: "easy" }, { dow: 6, type: "long" }] */
-export const SPLIT_RUN_DAYS: { dow: number; type: RunType }[] = [1, 2, 3, 4, 5, 6, 0]
-  .filter((d) => SPLIT[d].run)
-  .map((d) => ({ dow: d, type: SPLIT[d].run! }));
-export const isSplitRunDow = (dow: number) => !!SPLIT[dow]?.run;
-/* the split's run schedule as a run profile stores it: Wed/Fri/Sat, long on Sat, the workout on Wed */
-export function splitRunSchedule(): { days: number[]; longDay: number; qualityDay: number } {
-  const days = SPLIT_RUN_DAYS.map((x) => x.dow);
-  const longDay = SPLIT_RUN_DAYS.find((x) => x.type === "long")?.dow ?? days[days.length - 1];
-  const qualityDay = SPLIT_RUN_DAYS.find((x) => x.type === "tempo" || x.type === "interval")?.dow ?? days.find((d) => d !== longDay) ?? days[0];
-  return { days, longDay, qualityDay };
-}
-
-export interface ProgramItem { name: string; scheme: string; wt: number; est?: boolean }
-/* wt is the starting load when there is no history. est marks a guess to be corrected by the first logged set. */
-export const PROGRAM: Partial<Record<DayKind, ProgramItem[]>> = {
-  legs: [
-    { name: "Back Squat", scheme: "3 × 6", wt: 275 },
-    { name: "Heavy DB RDL", scheme: "3 × 8", wt: 75 },
-    { name: "Leg Extension", scheme: "2 × 12–15", wt: 120, est: true },
-    { name: "Seated Calf Raise", scheme: "3 × 15", wt: 90, est: true },
-    { name: "Plank", scheme: "3 × 45–60s", wt: 0 },
-  ],
-  push: [
-    { name: "Bench", scheme: "4 × 6", wt: 195, est: true },
-    { name: "Incline DB Press", scheme: "3 × 8", wt: 70, est: true },
-    { name: "Overhead Press", scheme: "3 × 8", wt: 115, est: true },
-    { name: "Lateral Raise", scheme: "3 × 15", wt: 20, est: true },
-    { name: "Triceps Pushdown", scheme: "3 × 12", wt: 60, est: true },
-  ],
-  pull: [
-    { name: "Barbell Row", scheme: "4 × 8", wt: 165, est: true },
-    { name: "Lat Pulldown", scheme: "3 × 10", wt: 140, est: true },
-    { name: "Chest-Supported Row", scheme: "3 × 10", wt: 60, est: true },
-    { name: "Face Pull", scheme: "3 × 15", wt: 50, est: true },
-    { name: "Biceps Curl", scheme: "3 × 12", wt: 30, est: true },
-  ],
-  arms: [
-    { name: "Overhead Press", scheme: "3 × 8", wt: 115, est: true },
-    { name: "Lateral Raise", scheme: "3 × 15", wt: 20, est: true },
-    { name: "Rear Delt Fly", scheme: "3 × 15", wt: 20, est: true },
-    { name: "Biceps Curl", scheme: "3 × 12", wt: 30, est: true },
-    { name: "Hammer Curl", scheme: "3 × 10", wt: 35, est: true },
-    { name: "Triceps Pushdown", scheme: "3 × 12", wt: 60, est: true },
-    { name: "Overhead Triceps Ext", scheme: "3 × 12", wt: 50, est: true },
-  ],
-  full: [
-    { name: "Back Squat", scheme: "3 × 5", wt: 275 },
-    { name: "Bench", scheme: "3 × 6", wt: 195, est: true },
-    { name: "Barbell Row", scheme: "3 × 8", wt: 165, est: true },
-    { name: "Romanian Deadlift", scheme: "3 × 8", wt: 205, est: true },
-    { name: "Overhead Press", scheme: "3 × 8", wt: 115, est: true },
-  ],
-};
+export type { PriorityMuscle } from "../data/types";
+export * from "./program";
 
 export const LIBRARY: Record<string, string[]> = {
   upper: ["Bench", "Incline DB Press", "Overhead Press", "Barbell Row", "Chest-Supported Row", "Lat Pulldown", "Pull-up", "Seated Cable Row", "Lateral Raise", "Rear Delt Fly", "Face Pull", "Biceps Curl", "Hammer Curl", "Triceps Pushdown", "Overhead Triceps Ext", "Dip", "Cable Fly"],
@@ -111,21 +30,31 @@ export const liftKey = (name: string) => { const n = name.trim().toLowerCase(); 
 export function chosenKind(db: Doc, k: string): DayKind | null {
   const e = db.log[k];
   if (!e) return null;
-  if (isDayKind(e.kind)) return e.kind; // an unknown kind is ignored, as if none was chosen
+  if (isDayKind(db, e.kind)) return e.kind; // an unknown kind is ignored, as if none was chosen
   const legacy = LEGACY_KIND[dowOf(k)] ?? null;
   // logged exercises make it a lifting day, whatever the old weekday label said
-  if (e.exercises?.length || e.sets) return isLiftKind(legacy) ? legacy : "full";
+  if (e.exercises?.length || e.sets) return isLiftKind(db, legacy) ? legacy : "full";
   if (e.done || e.finished) return legacy;
   return null;
 }
-export const plannedKind = (db: Doc, k: string): DayKind | null => chosenKind(db, k) ?? SPLIT[dowOf(k)].kind ?? null;
+/* a date's accepted lift adjustment; one that was taken back is none at all */
+export function liftEdit(db: Doc, k: string): LiftPlanEdit {
+  const e = db.liftPlan[k];
+  return e && !e.cleared ? e : null;
+}
+/* what the plan has for the day before he picks anything: an accepted one-day change, else the weekly split */
+export function suggestedKind(db: Doc, k: string): DayKind | null {
+  const moved = liftEdit(db, k)?.kind;
+  return moved && isDayKind(db, moved) ? moved : splitDay(db, dowOf(k)).lift;
+}
+export const plannedKind = (db: Doc, k: string): DayKind | null => chosenKind(db, k) ?? suggestedKind(db, k);
 
 export function isDayDone(db: Doc, k: string): boolean {
   const kind = chosenKind(db, k);
-  if (!kind || DAY_KINDS[kind].rest) return false;
+  if (!kind || kind === "rest") return false;
   const e = db.log[k];
   if (!e) return false;
-  if (DAY_KINDS[kind].cardio) return !!e.done;
+  if (kindInfo(db, kind).cardio) return !!e.done;
   if (e.finished) return true;
   if (!e.exercises?.length) return false;
   return e.exercises.every((x) => (x.done || 0) >= (x.target || 0));
@@ -141,7 +70,7 @@ const removedFromDay = (db: Doc, k: string) => Object.keys(db.meta.deleted || {}
 
 /* very old shape: {sets:{i:count}} against the template of the day */
 function fromSets(db: Doc, k: string, e: DayLog): Exercise[] {
-  const tpl = PROGRAM[chosenKind(db, k) as DayKind] || [];
+  const tpl = Sync.DEFAULT_PROGRAMS[chosenKind(db, k) as DayKind]?.items || []; // counts by position: the program as it was then
   return tpl.map((x, i) => ({ name: x.name, scheme: x.scheme, target: schemeTarget(x.scheme), done: e.sets?.[i] || 0 }));
 }
 
@@ -151,12 +80,23 @@ export function sessionFor(db: Doc, k: string): Session {
   const kind = plannedKind(db, k);
   const e = db.log[k];
   const finished = !!e?.finished;
-  if (!kind || DAY_KINDS[kind].rest || DAY_KINDS[kind].cardio) return { kind, exercises: [], draft: false, finished };
+  if (!isLiftKind(db, kind)) return { kind, exercises: [], draft: false, finished };
   if (e?.exercises?.length) return { kind, exercises: e.exercises, draft: false, finished };
   if (e?.sets) return { kind, exercises: fromSets(db, k, e), draft: false, finished };
   if (finished || removedFromDay(db, k)) return { kind, exercises: [], draft: false, finished };
-  const draft = (PROGRAM[kind] || []).map((x) => ({ name: x.name, scheme: x.scheme, target: schemeTarget(x.scheme), done: 0 }));
-  return { kind, exercises: draft, draft: true, finished };
+  return { kind, exercises: draftFor(db, k, kind), draft: true, finished };
+}
+/* The day's program, with that date's accepted adjustment: fewer sets, or a planned weight. The adjustment is
+ * for the day the plan had; if he picks another type it doesn't apply. */
+function draftFor(db: Doc, k: string, kind: DayKind): Exercise[] {
+  const adj = kind === suggestedKind(db, k) ? liftEdit(db, k) : null;
+  return programItems(db, kind).map((x) => {
+    const sets = schemeTarget(x.scheme), target = adj?.drop ? Math.max(1, sets - adj.drop) : sets;
+    const ex: Exercise = { name: x.name, scheme: target === sets ? x.scheme : x.scheme.replace(/^\s*\d+/, String(target)), target, done: 0 };
+    const wt = adj?.wt?.[x.name];
+    if (typeof wt === "number") ex.wt = wt;
+    return ex;
+  });
 }
 
 /* writes the draft session into the document, ready to be edited */
@@ -164,7 +104,7 @@ function materialize(store: Store, k: string): DayLog & { exercises: Exercise[] 
   const db = store.db;
   const s = sessionFor(db, k);
   const e = (db.log[k] ||= {});
-  if (!e.kind && isLiftKind(s.kind)) e.kind = s.kind;
+  if (!e.kind && isLiftKind(db, s.kind)) e.kind = s.kind;
   if (!e.exercises?.length) {
     const stamp = store.stamp();
     e.exercises = s.draft ? s.exercises.map((x) => ({ ...x, ts: stamp })) : s.exercises;
@@ -190,11 +130,14 @@ const isWorking = (x: Lift) => x.reps > 0 && typeof x.wt === "number" && isFinit
 /* What the logger (and set row i, 0-based) starts at, so logging the next set is one tap:
  * 1. today's most recent working set of this exercise (whichever device or form logged it: the logger
  *    always reads the current document, so a set that arrives in a sync counts straight away),
- * 2. else the same set of the most recent earlier session (its last set when today runs longer),
- * 3. else the program's starting load (an estimate when marked est), at the scheme's reps,
- * 4. else nothing known: 0 lb at the scheme's reps.
- * Names match through liftKey, so an exercise added mid-session as "Squat" picks up "Back Squat" history. */
-export function prefill(db: Doc, ex: Exercise, k: string, i: number): Prefill {
+ * 2. else a weight the plan set for this day, or set in the program since that exercise was last done,
+ * 3. else the same set of the most recent earlier session (its last set when today runs longer), at the
+ *    scheme's reps when the program changed them since,
+ * 4. else the program's starting load (an estimate when marked est), at the scheme's reps,
+ * 5. else nothing known: 0 lb at the scheme's reps.
+ * Names match through liftKey, so an exercise added mid-session as "Squat" picks up "Back Squat" history.
+ * `kind` is the lift day the exercise belongs to: the one planned for k unless the caller asks about another. */
+export function prefill(db: Doc, ex: Exercise, k: string, i: number, kind = plannedKind(db, k)): Prefill {
   const scheme = parseScheme(ex.scheme);
   const today = setsOn(db, ex.name, k).filter(isWorking);
   const prev = today[today.length - 1];
@@ -202,10 +145,30 @@ export function prefill(db: Doc, ex: Exercise, k: string, i: number): Prefill {
   const last = lastSets(db, ex.name, k);
   const earlier = last ? last.sets.filter(isWorking) : [];
   const before = earlier[Math.min(Math.max(0, i), earlier.length - 1)];
-  if (before) return { wt: before.wt, reps: before.reps, source: "last" };
-  const item = Object.values(PROGRAM).flat().find((x) => x && liftKey(x.name) === liftKey(ex.name));
+  const named = (x: ProgramItem) => liftKey(x.name) === liftKey(ex.name);
+  const own = programItems(db, kind).find(named); // this day's own numbers before another day's
+  const item = own ?? allItems(db).find(named);
+  if (typeof ex.wt === "number") return { wt: ex.wt, reps: scheme.reps, source: "program" };
+  if (before) {
+    const at = Math.max(0, ...earlier.map((x) => x.ts || 0)); // when he lifted it: fixing a typo later (rev) isn't a newer session
+    if (own?.wtAt && own.wtAt > at) return { wt: own.wt, reps: scheme.reps, source: "program" };
+    return { wt: before.wt, reps: own?.schemeAt && own.schemeAt > at ? scheme.reps : before.reps, source: "last" };
+  }
   if (item) return { wt: item.wt, reps: scheme.reps, source: item.est ? "estimate" : "program" };
   return { wt: 0, reps: scheme.reps, source: "none" };
+}
+/* The sets still to do, as the logger will offer them: "3 × 6 @ 275 lb", or "2 × 6 @ 185 lb, 2 × 5 @ 185 lb" when
+ * they differ. The rep range is shown while the logger starts at its low end. */
+export function prefillText(db: Doc, ex: Exercise, k: string, kind = plannedKind(db, k)): string {
+  const scheme = parseScheme(ex.scheme), load = (wt: number) => (wt ? " @ " + wt + " lb" : "");
+  const first = Math.min(ex.done || 0, Math.max(0, ex.target - 1)), groups: { n: number; wt: number; reps: number }[] = [];
+  for (let i = first; i < Math.max(ex.target, first + 1); i++) {
+    const { wt, reps } = prefill(db, ex, k, i, kind), last = groups[groups.length - 1];
+    if (last && last.wt === wt && last.reps === reps) last.n++; else groups.push({ n: 1, wt, reps });
+  }
+  const unit = scheme.timed ? "s" : "", [g] = groups;
+  if (groups.length > 1) return groups.map((x) => x.n + " × " + x.reps + unit + load(x.wt)).join(", ");
+  return (!ex.scheme ? ex.target + " sets" : g.reps === scheme.reps ? ex.scheme.replace(/^\s*\d+/, String(ex.target)) : ex.target + " × " + g.reps + unit) + load(g.wt);
 }
 
 export function bestWeight(db: Doc, name: string): number | null {
@@ -238,7 +201,9 @@ export function logSet(store: Store, k: string, name: string, wt: number, reps: 
   if (!ex) return { pr: false };
   seen.set(tap, now);
   const best = bestWeight(store.db, ex.name);
-  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts: store.stamp(), id: newSetId() });
+  const ts = store.stamp();
+  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts, id: newSetId() });
+  ex.rev = ts; // the card is as new as its newest set, so a delete made before this set can't take it away
   if (ex.done >= ex.target) ex.target = ex.done + 1;
   ex.done += 1;
   store.save();
@@ -253,34 +218,91 @@ export function undoSet(store: Store, k: string, name: string) {
   if (!ex || ex.done < 1) return;
   const tracked = setsOn(store.db, ex.name, k).filter((x) => x.id);
   const record = tracked[tracked.length - 1];
-  ex.done -= 1;
-  store.db.log[k].finished = false;
+  uncount(store.db.log[k], ex);
   if (record) store.remove("lifts", (db) => db.lifts, record);
   else store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
 }
 
-/* Deletes one lift from the Strength log and keeps that day's workout count in step with it. */
-export function deleteLift(store: Store, record: Lift): boolean {
-  const db = store.db;
-  if (!db.lifts.some((x) => Sync.same(x, record))) return false;
-  const ex = findExercise(db.log[record.d]?.exercises || [], record.lift)
-    || (db.log[record.d]?.exercises || []).find((x) => liftKey(x.name) === liftKey(record.lift));
-  if (ex && ex.done > 0 && loggedSets(db, record.d, ex).some((x) => Sync.same(x, record))) {
-    ex.done -= 1;
-    db.log[record.d].finished = false;
-  }
-  return store.remove("lifts", (d) => d.lifts, record);
+/* One set less on a card. A set logged past the program had raised the target; taking one away brings it back
+ * down (never under the program), so the progression cue doesn't wait for a set nobody planned. */
+function uncount(day: DayLog, ex: Exercise) {
+  ex.done -= 1;
+  day.finished = false;
+  const planned = ex.scheme ? schemeTarget(ex.scheme) : ex.target;
+  if (ex.target > planned) ex.target = Math.max(planned, ex.done);
 }
 
-/* Changes a logged set's weight or reps. The old record gets a tombstone so other devices drop it too. */
+/* Where a logged set is now. A sync may have replaced the document since it was drawn: a set with an id is
+ * still the same set after an edit on another device, one without is found by its values. */
+const findSet = (db: Doc, record: Lift) => db.lifts.findIndex((x) => (record.id ? x.id === record.id : Sync.same(x, record)));
+
+/* the card a lift belongs to on its day, if that day has one */
+function cardOf(db: Doc, x: Lift): Exercise | undefined {
+  const list = db.log[x.d]?.exercises || [];
+  return findExercise(list, x.lift) || list.find((e) => liftKey(e.name) === liftKey(x.lift));
+}
+
+/* a deleted set, with what Undo needs to put everything back */
+export interface DeletedSet { record: Lift; index: number; card?: { ex: Exercise; index: number; finished: boolean } }
+
+/* Deletes exactly one logged set, on every device, and keeps that day's card in step with it. When it was the
+ * exercise's last set that day, the exercise goes too. Null when the set is already gone. */
+export function deleteSet(store: Store, record: Lift): DeletedSet | null {
+  const db = store.db, index = findSet(db, record);
+  if (index < 0) return null;
+  const set = db.lifts[index], day = db.log[set.d], ex = cardOf(db, set);
+  const gone: DeletedSet = { record: set, index };
+  const counted = ex && ex.done > 0 && loggedSets(db, set.d, ex).includes(set) ? ex : null;
+  if (counted) {
+    gone.card = { ex: { ...counted }, index: day.exercises!.indexOf(counted), finished: !!day.finished };
+    uncount(day, counted);
+  }
+  Sync.forget(db, "lifts", db.lifts, index);
+  db.lifts.splice(index, 1);
+  if (gone.card && counted!.done === 0 && !setsOn(db, counted!.name, set.d).length) {
+    Sync.forget(db, `log.${set.d}.exercises`, day.exercises!, gone.card.index);
+    day.exercises!.splice(gone.card.index, 1);
+  }
+  store.save();
+  return gone;
+}
+
+/* Undo for deleteSet: the set, its card's count and, if it went too, the exercise. False when it is already back. */
+export function restoreSet(store: Store, { record, index, card }: DeletedSet): boolean {
+  const db = store.db;
+  if (!Sync.restore(db, "lifts", db.lifts, index, record)) return false;
+  if (card) {
+    const day = (db.log[record.d] ||= {}), list = (day.exercises ||= []), ex = findExercise(list, card.ex.name);
+    if (ex) {
+      ex.done += 1;
+      ex.target = Math.max(ex.target, card.ex.target, ex.done);
+    } else Sync.restore(db, `log.${record.d}.exercises`, list, card.index, { ...card.ex, done: 1 });
+    if (card.finished) day.finished = true;
+  }
+  store.save();
+  return true;
+}
+
+export const MAX_WT = 2000, MAX_REPS = 1000; // reps are seconds on a timed hold
+const validSet = (wt: number, reps: number) => wt >= 0 && wt <= MAX_WT && Number.isInteger(reps) && reps >= 1 && reps <= MAX_REPS;
+/* what he typed into a set's two fields, as numbers, or null when they can't be a set */
+export function readSet(wt: string, reps: string): { wt: number; reps: number } | null {
+  const n = (s: string) => (s.trim() === "" ? NaN : Number(s));
+  const set = { wt: Math.round(n(wt) * 100) / 100, reps: n(reps) };
+  return validSet(set.wt, set.reps) ? set : null;
+}
+
+/* Changes a logged set's weight or reps in place. A set with an id stays the same record everywhere; the values
+ * it had get a tombstone for devices that key it by them (an older build, or any set without an id). */
 export function editSet(store: Store, record: Lift, wt: number, reps: number): boolean {
-  if (!isFinite(wt) || !isFinite(reps) || wt < 0 || reps <= 0) return false;
-  const list = store.db.lifts;
-  const i = list.findIndex((x) => Sync.same(x, record));
+  if (!validSet(wt, reps)) return false;
+  const list = store.db.lifts, i = findSet(store.db, record);
   if (i < 0) return false;
   if (list[i].wt === wt && list[i].reps === reps) return true;
-  Sync.forget(store.db, "lifts", list, i);
-  const next: Lift = { ...list[i], wt, reps, rev: store.stamp() + 1 };
+  const next: Lift = { ...list[i], wt, reps };
+  if (next.id) Sync.retireLegacyKey(store.db, "lifts", list, i, next);
+  else Sync.forget(store.db, "lifts", list, i);
+  next.rev = store.stamp() + 1;
   list.splice(i, 1, next);
   store.save();
   return true;
@@ -300,10 +322,10 @@ export function liftingKindFor(name: string, muscles: (n: string) => { primary: 
  * exercise), so the exercise always shows up under a real workout type. Returns the day's kind. */
 export function addExercise(store: Store, k: string, name: string, scheme = "3 × 10", kindIfNone?: DayKind): DayKind | null {
   const db = store.db;
-  if (!isLiftKind(plannedKind(db, k))) {
+  if (!isLiftKind(db, plannedKind(db, k))) {
     // just this exercise: a whole program would be a surprise on a run or rest day
     const day = (db.log[k] ||= {});
-    day.kind = isLiftKind(kindIfNone) ? kindIfNone : "full";
+    day.kind = isLiftKind(db, kindIfNone) ? kindIfNone : "full";
     day.exercises ||= [];
     if (day.finished === undefined) day.finished = false;
     if (!findExercise(day.exercises, name)) day.exercises.push({ name, scheme, target: schemeTarget(scheme), done: 0, added: true, ts: store.stamp() });
@@ -356,8 +378,8 @@ export const loggedOn = (db: Doc, k: string) => (db.log[k]?.exercises || []).red
 /* Switches a day's type. Exercises with logged sets stay (that work happened); the untouched ones are
  * replaced by the new type's program, so Push never shows Lower's exercises. */
 export function setKind(store: Store, k: string, kind: DayKind) {
-  if (!isDayKind(kind)) return;
   const db = store.db;
+  if (!isDayKind(db, kind)) return;
   const before = plannedKind(db, k);
   const e = (db.log[k] ||= {});
   const path = `log.${k}.exercises`;
@@ -369,9 +391,9 @@ export function setKind(store: Store, k: string, kind: DayKind) {
       Sync.forget(db, path, list, i);
       list.splice(i, 1);
     }
-    if (isLiftKind(kind)) {
+    if (isLiftKind(db, kind)) {
       const t = store.stamp() + 1; // after the tombstones above, so a same-named exercise can come back
-      for (const x of PROGRAM[kind] || []) {
+      for (const x of programItems(db, kind)) {
         if (findExercise(list, x.name)) continue;
         list.push({ name: x.name, scheme: x.scheme, target: schemeTarget(x.scheme), done: 0, ts: t });
       }
@@ -380,8 +402,7 @@ export function setKind(store: Store, k: string, kind: DayKind) {
     e.exercises = list;
   }
   e.kind = kind;
-  const info = DAY_KINDS[kind];
-  if ((info.rest || info.cardio) && e.exercises && !e.exercises.length) delete e.exercises;
+  if (!isLiftKind(db, kind) && e.exercises && !e.exercises.length) delete e.exercises;
   store.save();
 }
 
@@ -401,8 +422,11 @@ export function toggleFinished(store: Store, k: string) {
 
 export function suggestions(db: Doc, k: string): string[] {
   const kind = plannedKind(db, k);
-  const type = (kind && DAY_KINDS[kind].type) || "upper";
-  const have = new Set(sessionFor(db, k).exercises.map((x) => x.name.toLowerCase()));
+  const exercises = sessionFor(db, k).exercises;
+  // a day he made or changed has no fixed type: offer the library its exercises come from
+  const lower = exercises.filter((x) => LIBRARY.lower.includes(x.name)).length;
+  const type = (kind && kindInfo(db, kind).type) || (!exercises.length || lower * 2 <= exercises.length ? "upper" : "lower");
+  const have = new Set(exercises.map((x) => x.name.toLowerCase()));
   return (LIBRARY[type] || LIBRARY.upper.concat(LIBRARY.lower)).concat(LIBRARY.core).filter((n) => !have.has(n.toLowerCase())).slice(0, 6);
 }
 
@@ -416,7 +440,6 @@ export function setsSummary(db: Doc, k: string) {
 /* ---------- priority-muscle weekly volume ---------- */
 /* John's priority muscles and weekly working-set ranges. Separate from MUSCLES in muscles.ts (whose order
  * the 3D mesh depends on): delts are split into lateral and rear here, and chest means the upper chest. */
-export type PriorityMuscle = "upperChest" | "lateralDelts" | "rearDelts" | "lats" | "biceps";
 export const PRIORITY: { key: PriorityMuscle; name: string; lo: number; hi: number }[] = [
   { key: "upperChest", name: "Upper Chest", lo: 10, hi: 14 },
   { key: "lateralDelts", name: "Lateral Delts", lo: 12, hi: 16 },
@@ -446,18 +469,30 @@ export function priorityCredit(lift: string): Credit {
   const n = lift.toLowerCase();
   return PRIORITY_RULES.find(([re]) => re.test(n))?.[1] ?? {};
 }
-export interface PriorityRow { key: PriorityMuscle; name: string; sets: number; lo: number; hi: number; progress: number }
-/* Working sets this Mon–Sun week (the week holding `k`), from db.lifts. Each logged set is counted once,
- * and gives each priority muscle at most one credit. Progress is against the low end of the range. */
-export function priorityVolume(db: Doc, k: string): PriorityRow[] {
-  const days = new Set(weekOf(k));
-  const sums: Record<PriorityMuscle, number> = { upperChest: 0, lateralDelts: 0, rearDelts: 0, lats: 0, biceps: 0 };
-  for (const x of db.lifts) {
-    if (!days.has(x.d) || !(x.reps > 0)) continue;
-    const credit = priorityCredit(x.lift);
-    for (const m of Object.keys(credit) as PriorityMuscle[]) sums[m] += credit[m] || 0;
+/* The credit for an exercise in his programs: the muscles it is tagged with there, else the rules by name. */
+function creditFor(db: Doc): (lift: string) => Credit {
+  const tags = new Map<string, Credit>();
+  for (const x of allItems(db)) {
+    const key = liftKey(x.name);
+    if (x.muscles?.length && !tags.has(key)) tags.set(key, Object.fromEntries(x.muscles.map((m) => [m, 1])));
   }
-  return PRIORITY.map((p) => ({ ...p, sets: sums[p.key], progress: Math.min(1, sums[p.key] / p.lo) }));
+  return (lift) => tags.get(liftKey(lift)) ?? priorityCredit(lift);
+}
+export interface PriorityRow { key: PriorityMuscle; name: string; sets: number; lo: number; hi: number; progress: number; planned: number }
+/* Working sets this Mon–Sun week (the week holding `k`), from db.lifts. Each logged set is counted once,
+ * and gives each priority muscle at most one credit. Progress is against the low end of the range.
+ * planned: the sets this week's sessions hold for the muscle, from the stored split and programs. */
+export function priorityVolume(db: Doc, k: string): PriorityRow[] {
+  const week = weekOf(k), days = new Set(week), credit = creditFor(db);
+  const zero = (): Record<PriorityMuscle, number> => ({ upperChest: 0, lateralDelts: 0, rearDelts: 0, lats: 0, biceps: 0 });
+  const sums = zero(), planned = zero();
+  const add = (to: Record<PriorityMuscle, number>, lift: string, sets: number) => {
+    const c = credit(lift);
+    for (const m of Object.keys(c) as PriorityMuscle[]) if (m in to) to[m] += (c[m] || 0) * sets;
+  };
+  for (const x of db.lifts) if (days.has(x.d) && x.reps > 0) add(sums, x.lift, 1);
+  for (const d of week) for (const x of sessionFor(db, d).exercises) add(planned, x.name, x.target || 0);
+  return PRIORITY.map((p) => ({ ...p, sets: sums[p.key], progress: Math.min(1, sums[p.key] / p.lo), planned: planned[p.key] }));
 }
 export const fmtSets = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 

@@ -8,6 +8,11 @@
  * cached app) is treated as having read nothing: it is applied only while the cloud copy is still empty,
  * and otherwise gets the same 409, so it can never blindly replace newer data.
  *
+ * The app also says which build it is, in X-App-Version. Builds before 62 have a fixed weekly split: they would put
+ * the run plan back on their own days and drop lift days they don't know. Once John has edited the split or a lift
+ * day, a PUT from such a build (or one that doesn't say) gets 426 and saves nothing. It keeps its data on the device
+ * and syncs it after the update. Deploy this Worker before an app that sends the header (see SETUP.md).
+ *
  * StateStore is a Durable Object: requests run one at a time and its storage is the source of truth.
  * On its very first request it copies whatever KV "state:john" holds into its own storage (as revision 1,
  * or 0 when KV is empty) and from then on never reads KV again, so a lagging or older KV copy can never
@@ -17,6 +22,8 @@
 
 export const STATE_KEY = "state:john";
 export const REV_HEADER = "X-State-Rev";
+export const APP_HEADER = "X-App-Version";
+export const SPLIT_APP = 62; // the first build that reads the weekly split and the lift programs from the document
 const WRITER = "state-store";
 const CHUNK = 500000; // Durable Object storage caps a value at 2 MB
 
@@ -52,6 +59,14 @@ function stale(want, cur) {
   return want !== cur.rev;
 }
 
+/* Would this client damage the stored plan? Only an edited split day or lift day carries a ts; the defaults don't. */
+function tooOld(request, cur) {
+  if (Number(request.headers.get(APP_HEADER)) >= SPLIT_APP) return false;
+  const doc = readDoc(cur.text) || {};
+  return ["split", "programs"].some((f) => isObj(doc[f]) && Object.values(doc[f]).some((e) => isObj(e) && Number(e.ts) > 0));
+}
+const outdated = (rev) => reply(JSON.stringify({ error: "update the app: this version can't read the saved weekly split", minApp: SPLIT_APP }), 426, rev);
+
 export class StateStore {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -75,6 +90,7 @@ export class StateStore {
       if (!readDoc(body)) return reply('{"error":"the state must be a JSON object"}', 400, cur.rev);
       const want = wantedRev(request);
       if (Number.isNaN(want)) return reply('{"error":"bad ' + REV_HEADER + '"}', 400, cur.rev);
+      if (tooOld(request, cur)) return outdated(cur.rev);
       if (stale(want, cur)) return conflict(cur.text, cur.rev);
       const rev = cur.rev + 1;
       await this.save(body, rev);
@@ -146,6 +162,7 @@ async function fallbackOnce(request, ns) {
   if (!readDoc(body)) return reply('{"error":"the state must be a JSON object"}', 400, cur.rev);
   const want = wantedRev(request);
   if (Number.isNaN(want)) return reply('{"error":"bad ' + REV_HEADER + '"}', 400, cur.rev);
+  if (tooOld(request, cur)) return outdated(cur.rev);
   if (stale(want, cur)) return conflict(cur.text, cur.rev);
   const rev = cur.rev + 1;
   await ns.put(STATE_KEY, body, { metadata: { writer: "kv", rev } });

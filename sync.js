@@ -23,7 +23,7 @@ function same(a,b){
 
 /* Arrays of records, merged record by record. Every other array is replaced whole. */
 var LISTS={
-  lifts:function(x){ return json([x.d,x.lift,x.wt,x.reps,x.ts||0]); },
+  lifts:liftKey,
   runs:function(x){ return json([x.d,x.mi,x.t,x.ts||0]); },
   waist:json,
   weights:function(x){ return String(x.d); },
@@ -39,6 +39,13 @@ var LISTS={
 function hasId(x){ return isObj(x)&&typeof x.id==="string"&&x.id!==""; }
 function legacyFoodKey(x){ return json([x.ts||0,x.name,x.amt,x.cal]); }
 function foodKey(x){ return hasId(x)?"id:"+x.id:legacyFoodKey(x); }
+/* A set logged from a workout card has an id too, so it stays one set through any edit, and a delete on one
+ * device beats a stale or earlier-edited copy on another. Sets from the Strength log, the coach and older builds
+ * have no id and keep their [d, lift, wt, reps, ts] key. */
+function legacyLiftKey(x){ return json([x.d,x.lift,x.wt,x.reps,x.ts||0]); }
+function liftKey(x){ return hasId(x)?"id:"+x.id:legacyLiftKey(x); }
+/* the value key an older build uses for the id-bearing records at `path`, if it holds any */
+function legacyKeyOf(path){ return FOOD_DAY.test(path)?legacyFoodKey:path==="lifts"?legacyLiftKey:null; }
 /* 32-bit FNV-1a, for ids derived from a legacy key */
 function fnv(s,h){ for(var i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } return h>>>0; }
 /* The id for the food at list[i]: its own, or for a legacy entry one derived from its key and copy number.
@@ -51,15 +58,15 @@ function foodId(list,i){
 }
 /* s is a legacy key with its copy number: the same string forget() tombstones when that entry is edited */
 function derivedId(s){ return "L"+fnv(s,2166136261).toString(36)+fnv(s,3735928559).toString(36); }
-/* edit time of a food entry: rev when it was edited, else when it was logged */
-function foodAt(x){ return num(x.rev)||num(x.ts)||0; }
-/* Two copies of one id-bearing food. A food is one unit (an edit rescales calories, macros and amount
- * together), so one whole copy wins: the side that changed since the last sync, else the later edit,
- * else (a tie) the one that sorts last as JSON. The same answer on every device. */
-function mergeFood(base,mine,theirs){
+/* edit time of an id-bearing record: rev when it was edited, else when it was logged */
+function editedAt(x){ return num(x.rev)||num(x.ts)||0; }
+/* Two copies of one id-bearing food or set. Each is one unit (a food edit rescales calories, macros and amount
+ * together; a set is its weight and reps), so one whole copy wins: the side that changed since the last sync,
+ * else the later edit, else (a tie) the one that sorts last as JSON. The same answer on every device. */
+function mergeById(base,mine,theirs){
   if(same(mine,theirs)) return mine;
   if(isObj(base)){ if(same(mine,base)) return theirs; if(same(theirs,base)) return mine; }
-  var am=foodAt(mine), at=foodAt(theirs);
+  var am=editedAt(mine), at=editedAt(theirs);
   if(am!==at) return am>at?mine:theirs;
   return json(mine)>=json(theirs)?mine:theirs;
 }
@@ -73,27 +80,27 @@ var FOOD_ITEM=/^food\.[^.]+\.\*$/, FOOD_DAY=/^food\.[^.]+$/;
  * and folds them into one record itself, and a tombstone there could delete that one record.
  * Only entries with derived ids ("L...") are looked at, so a day of legacy entries merges exactly as before,
  * and each derived entry absorbs at most one twin. */
-/* Every way of logging food gives a new entry a new id, so two records with one id on a day are one entry
- * in two versions. An older build (keyed by [ts, name, amt, cal]) keeps both when it syncs an edit made here
+/* Logging food, or a set from a workout card, always makes a new id, so two records with one id in a list are
+ * one entry in two versions. An older build (keyed by the entry's values) keeps both when it syncs an edit made here
  * and sends both back; they fold into the later edit, in the place of the first. */
 function oneCopyPerId(list){
   var at=Object.create(null), out=[];
   list.forEach(function(x){
     if(!hasId(x)){ out.push(x); return; }
     if(at[x.id]===undefined){ at[x.id]=out.length; out.push(x); return; }
-    out[at[x.id]]=mergeFood(undefined,out[at[x.id]],x);
+    out[at[x.id]]=mergeById(undefined,out[at[x.id]],x);
   });
   return out;
 }
 /* What an older build needs to drop the version of list[i] it holds once that entry is edited or deleted
- * here: the tombstone it would have written itself, on [ts, name, amt, cal] numbered across the whole day.
+ * here: the tombstone it would have written itself, on the entry's values, numbered across the whole list.
  * Nothing for a legacy entry (forget already keys it that way) or an edit that keeps that key. */
 function retireLegacyKey(db,path,list,i,next){
-  var x=list[i];
-  if(!FOOD_DAY.test(path)||!hasId(x)) return false;
-  var k=legacyFoodKey(x);
-  if(next&&legacyFoodKey(next)===k) return false;
-  var copies=list.filter(function(y){ return isObj(y)&&legacyFoodKey(y)===k; }).length;
+  var x=list[i], key=legacyKeyOf(path);
+  if(!key||!hasId(x)) return false;
+  var k=key(x);
+  if(next&&key(next)===k) return false;
+  var copies=list.filter(function(y){ return isObj(y)&&key(y)===k; }).length;
   db.meta.deleted=db.meta.deleted||{};
   db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
   return true;
@@ -138,16 +145,133 @@ function listKey(path){
 /* objects that only make sense whole */
 var ATOMIC=/^(runProfile|(runPlan|feel|coachToday|readyApplied)\.[^.]+)$/;
 
+/* records Undo can put back after a delete (see restore) */
+var RESTORABLE=/^(lifts|log\.[^.]+\.exercises)\.\*$/;
+
 /* a value that carries no information, such as a default filled in while drawing a screen */
 function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x)&&!x.length); }
 
 /* Device clocks drift, so never stamp earlier than anything already seen. */
 function stamp(db){ return Math.max(Date.now(),((db.meta&&db.meta.updated)||0)+1); }
 
-/* every day kind any build has written (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS) */
+/* the built-in day kinds (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS). Any other kind is a lift day
+ * John made, which exists as an entry in `programs`. */
 var KINDS={push:1,pull:1,legs:1,arms:1,full:1,soccer:1,rest:1};
 
-var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races","stack"];
+/* ---------- the weekly split and the lift programs ----------
+ * split[weekday 0..6] = {lift: a programs id, "rest" or null, run: quality|easy|long|none, ts}
+ * programs[id] = {name, items:[{name, scheme, wt, est, muscles}], removed, ts}
+ * A document without them (every one saved before this build) gets these defaults, which are the split and
+ * programs that used to be written into the code. Defaults carry no ts, so they never beat a real edit.
+ * A removed day stays as {removed:true}: a missing entry would be filled in again, and old logs keep its name. */
+var RUN_ROLES={quality:1,easy:1,long:1,none:1};
+var DEFAULT_SPLIT={
+  0:{lift:"rest",run:"none"}, 1:{lift:"legs",run:"none"}, 2:{lift:"push",run:"none"}, 3:{lift:null,run:"quality"},
+  4:{lift:"pull",run:"none"}, 5:{lift:null,run:"easy"}, 6:{lift:null,run:"long"}
+};
+/* wt is the starting load when there is no history. est marks a guess to be corrected by the first logged set. */
+function item(name,scheme,wt,est){ var x={name:name,scheme:scheme,wt:wt}; if(est) x.est=true; return x; }
+var DEFAULT_PROGRAMS={
+  legs:{name:"Lower",items:[
+    item("Back Squat","3 × 6",275), item("Heavy DB RDL","3 × 8",75), item("Leg Extension","2 × 12–15",120,true),
+    item("Seated Calf Raise","3 × 15",90,true), item("Plank","3 × 45–60s",0)]},
+  push:{name:"Push",items:[
+    item("Bench","4 × 6",195,true), item("Incline DB Press","3 × 8",70,true), item("Overhead Press","3 × 8",115,true),
+    item("Lateral Raise","3 × 15",20,true), item("Triceps Pushdown","3 × 12",60,true)]},
+  pull:{name:"Pull",items:[
+    item("Barbell Row","4 × 8",165,true), item("Lat Pulldown","3 × 10",140,true), item("Chest-Supported Row","3 × 10",60,true),
+    item("Face Pull","3 × 15",50,true), item("Biceps Curl","3 × 12",30,true)]},
+  arms:{name:"Shoulders & Arms",items:[
+    item("Overhead Press","3 × 8",115,true), item("Lateral Raise","3 × 15",20,true), item("Rear Delt Fly","3 × 15",20,true),
+    item("Biceps Curl","3 × 12",30,true), item("Hammer Curl","3 × 10",35,true), item("Triceps Pushdown","3 × 12",60,true),
+    item("Overhead Triceps Ext","3 × 12",50,true)]},
+  full:{name:"Full body",items:[
+    item("Back Squat","3 × 5",275), item("Bench","3 × 6",195,true), item("Barbell Row","3 × 8",165,true),
+    item("Romanian Deadlift","3 × 8",205,true), item("Overhead Press","3 × 8",115,true)]}
+};
+/* ids go into merge paths and object keys: no dots, and never a name like __proto__ */
+var LIFT_ID=/^[a-z0-9][a-z0-9_-]{0,40}$/;
+function own(o,k){ return isObj(o)&&Object.prototype.hasOwnProperty.call(o,k); }
+function cleanTs(x){ if("ts" in x){ var t=num(x.ts); if(t===null) delete x.ts; else x.ts=t; } return x; }
+function cleanSplit(d){
+  var s=isObj(d.split)?d.split:{}, out={};
+  for(var i=0;i<7;i++){
+    var e=s[i];
+    if(!isObj(e)){ out[i]=clone(DEFAULT_SPLIT[i]); continue; }
+    if(!(str(e.lift)&&LIFT_ID.test(e.lift))) e.lift=null;
+    if(!(str(e.run)&&own(RUN_ROLES,e.run))) e.run="none";
+    // when he made it a quality day, and the other quality days he knew of (see twoQualityDays in src/domain/adapt.ts)
+    var q=e.quality;
+    if("quality" in e&&!(e.run==="quality"&&isObj(q)&&typeof q.ts==="number"&&isFinite(q.ts)&&Array.isArray(q.with))) delete e.quality;
+    out[i]=cleanTs(e);
+  }
+  d.split=out;
+}
+function cleanItem(x){
+  if(!isObj(x)||!str(x.name)||!x.name.trim()) return null;
+  if(!str(x.scheme)) x.scheme="3 × 10";
+  var w=num(x.wt); x.wt=w===null||w<0?0:w;
+  if("muscles" in x&&!(Array.isArray(x.muscles)&&x.muscles.every(str))) delete x.muscles;
+  return x;
+}
+function cleanPrograms(d){
+  var p=isObj(d.programs)?d.programs:{};
+  Object.keys(p).forEach(function(id){
+    var e=p[id];
+    if(!LIFT_ID.test(id)||own({rest:1,soccer:1},id)||!isObj(e)||!str(e.name)||!e.name.trim()){ delete p[id]; return; }
+    e.items=Array.isArray(e.items)?cleanList(e.items,cleanItem):[];
+    cleanTs(e);
+  });
+  Object.keys(DEFAULT_PROGRAMS).forEach(function(id){ if(!own(p,id)) p[id]=clone(DEFAULT_PROGRAMS[id]); });
+  d.programs=p;
+}
+/* Records where one whole copy wins, by edit time: a split day, a lift program, a day's lift adjustment, a
+ * suggestion card, and the answer John gave to one (resolved). */
+var STAMPED=/^(split|programs|liftPlan|suggestions|resolved)\.[^.]+$/;
+/* Run edits are the same once one of the two copies has a time. Older builds wrote them without one. */
+var RUN_EDIT=/^runPlan\.[^.]+$/;
+function dated(x){ return isObj(x)&&num(x.ts)>0; }
+function mergeStamped(base,mine,theirs){
+  if(same(mine,theirs)) return mine;
+  if(base!==undefined){ if(same(mine,base)) return theirs; if(same(theirs,base)) return mine; }
+  // accepted on one device and dismissed on another: the change is in the plan, so it reads as accepted
+  var ms=isObj(mine)?mine.status:null, ts=isObj(theirs)?theirs.status:null;
+  if(ms==="accepted"&&ts==="dismissed") return mine;
+  if(ts==="accepted"&&ms==="dismissed") return theirs;
+  var tm=(isObj(mine)&&num(mine.ts))||0, tt=(isObj(theirs)&&num(theirs.ts))||0;
+  if(tm!==tt) return tm>tt?mine:theirs;
+  // a lift adjustment or a run edit taken back leaves {cleared:true, ts}: in a tie, taking it back wins
+  var cm=isObj(mine)&&mine.cleared===true, ct=isObj(theirs)&&theirs.cleared===true;
+  if(cm!==ct) return cm?mine:theirs;
+  return json(mine)>=json(theirs)?mine:theirs;
+}
+/* A card whose changes can't be read is dropped; the words around them only get defaults. */
+function cleanSuggestion(x){
+  if(!isObj(x)||!str(x.status)||!str(x.title)||!Array.isArray(x.changes)||!x.changes.length) return false;
+  if(!x.changes.every(function(c){ return isObj(c)&&str(c.op); })) return false;
+  if(!str(x.reason)) x.reason="";
+  if(!str(x.created)) x.created="";
+  x.ts=num(x.ts)||0;
+  return true;
+}
+function cleanResolved(x){ if(!isObj(x)||!str(x.status)) return false; x.ts=num(x.ts)||0; return true; }
+/* how he felt: a mood word or null, and a list of tags */
+function cleanFeel(x){
+  if(x===null) return true;
+  if(!isObj(x)) return false;
+  if("mood" in x&&!str(x.mood)) x.mood=null;
+  if("tags" in x) x.tags=Array.isArray(x.tags)?x.tags.filter(str):[];
+  return true;
+}
+/* suggestions and answers are kept as a window of the newest, the same on every device */
+var SUGGESTIONS_MAX=40, RESOLVED_MAX=300;
+function newest(o,max){
+  var keys=Object.keys(o);
+  if(keys.length<=max) return;
+  keys.sort(function(a,b){ return (num(o[b].ts)||0)-(num(o[a].ts)||0)||(a<b?-1:1); }).slice(max).forEach(function(k){ delete o[k]; });
+}
+
+var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races","stack","liftPlan","suggestions","resolved"];
 var LIST_FIELDS=["weights","waist","lifts","runs","meals","chat","memory","recipes"];
 /* chat is a rolling window: every device keeps the same newest messages, so the cloud copy stays small */
 var CHAT_MAX=100;
@@ -170,7 +294,11 @@ function fixFood(x){
 /* Records that cannot be read (null, a string where a record belongs, a record without its key fields)
  * are dropped, and numbers stored as strings are read as numbers. Shapes the app wrote are untouched. */
 var RECORD={
-  lifts:function(x){ return isObj(x)&&str(x.lift)&&str(x.d)?fixNumbers(x,["wt","reps"]):null; },
+  lifts:function(x){
+    if(!isObj(x)||!str(x.lift)||!str(x.d)) return null;
+    if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the set keeps its legacy key
+    return fixNumbers(x,["wt","reps"]);
+  },
   runs:function(x){
     if(!isObj(x)||!str(x.d)||num(x.mi)===null) return null;
     if(typeof x.t==="number") x.t=String(x.t);
@@ -229,6 +357,9 @@ function normalize(d){
   if(!isObj(d)) d={};
   OBJECT_FIELDS.forEach(function(k){ if(!isObj(d[k])) d[k]={}; });
   LIST_FIELDS.forEach(function(k){ d[k]=Array.isArray(d[k])?cleanList(d[k],RECORD[k]):[]; });
+  d.lifts=oneCopyPerId(d.lifts);
+  cleanSplit(d);
+  cleanPrograms(d); // before the log: a day's kind may be one of these
   if(d.chat.length>CHAT_MAX) d.chat=d.chat.slice(-CHAT_MAX);
   Object.keys(d.food).forEach(function(day){
     if(Array.isArray(d.food[day])) d.food[day]=oneCopyPerId(d.food[day].filter(isFood).map(fixFood));
@@ -237,14 +368,19 @@ function normalize(d){
   Object.keys(d.log).forEach(function(day){
     var e=d.log[day];
     if(!isObj(e)){ delete d.log[day]; return; }
-    if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&Object.prototype.hasOwnProperty.call(KINDS,e.kind))) delete e.kind; // a kind no build knows can't be drawn
+    if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&(own(KINDS,e.kind)||own(d.programs,e.kind)))) delete e.kind; // neither built in nor a lift day of his: can't be drawn
     if("exercises" in e&&e.exercises!==undefined){
       if(!Array.isArray(e.exercises)) delete e.exercises;
       else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(function(x){ return fixNumbers(x,["target","done"]); });
     }
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
-  ["feel","coachToday","runPlan","races"].forEach(function(k){ cleanMap(d[k],orNull); });
+  cleanMap(d.suggestions,cleanSuggestion);
+  cleanMap(d.resolved,cleanResolved);
+  cleanMap(d.feel,cleanFeel);
+  newest(d.suggestions,SUGGESTIONS_MAX);
+  newest(d.resolved,RESOLVED_MAX);
+  ["coachToday","runPlan","races","liftPlan"].forEach(function(k){ cleanMap(d[k],orNull); });
   cleanMap(d.stack,isObj);
   Object.keys(d.stack).forEach(function(day){ cleanStackDay(d.stack[day]); });
   if(!isObj(d.meta)) d.meta={};
@@ -275,9 +411,14 @@ function keyed(list,key){
 }
 function index(entries){ var out=Object.create(null); entries.forEach(function(e){ out[e.k]=e.x; }); return out; }
 
+/* a record outlives its tombstone only when it was logged, edited or restored after it */
 function isDeleted(deleted,path,k,x){
   var at=deleted[path+"|"+k];
-  return at!==undefined&&at>=((x&&(x.rev||x.ts))||0);
+  if(path==="lifts"&&hasId(x)){ // an older build deletes a set by its values, never by its id
+    var old=deleted[path+"|"+legacyLiftKey(x)+"#0"];
+    if(old!==undefined&&!(at>=old)) at=old;
+  }
+  return at!==undefined&&at>=(isObj(x)?Math.max(num(x.rev)||0,num(x.ts)||0):0);
 }
 
 /* Call before removing list[i], so the delete reaches the cloud and other devices. */
@@ -285,11 +426,26 @@ function forget(db,path,list,i){
   var key=listKey(path), k=key(list[i]);
   var copies=list.filter(function(x){ return key(x)===k; }).length;
   db.meta.deleted=db.meta.deleted||{};
-  if(FOOD_DAY.test(path)&&hasId(list[i])){
+  if(legacyKeyOf(path)&&hasId(list[i])){
     retireLegacyKey(db,path,list,i); // so an older build drops it too
     copies=1; // one record per id (oneCopyPerId)
   }
   db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
+}
+
+/* Undoes a forget: puts `record` back at place i. Its tombstones are cleared here, but the cloud or another
+ * device may already hold them, and tombstones merge as a union. So the record also gets a rev later than any of
+ * them and wins over its own delete everywhere. False when the record is already back (nothing is added). */
+function restore(db,path,list,i,record){
+  var key=listKey(path), k=key(record), x=clone(record), twins=0, at=Math.min(i,list.length);
+  list.forEach(function(y,j){ if(key(y)===k){ twins++; at=Math.max(at,j+1); } });
+  if(twins&&(hasId(x)||key===exerciseKey)) return false; // these are one record per key
+  var deleted=db.meta.deleted=db.meta.deleted||{}, marks=[path+"|"+k+"#"+twins], old=legacyKeyOf(path);
+  if(old&&hasId(x)) marks.push(path+"|"+old(x)+"#"+list.filter(function(y){ return old(y)===old(x); }).length);
+  x.rev=stamp(db);
+  marks.forEach(function(m){ x.rev=Math.max(x.rev,(deleted[m]||0)+1); delete deleted[m]; });
+  list.splice(at,0,x);
+  return true;
 }
 
 function merge(base,mine,theirs,path,ctx){
@@ -297,9 +453,15 @@ function merge(base,mine,theirs,path,ctx){
   if(theirs===undefined) return mine;
   var key=listKey(path);
   if(key&&(Array.isArray(mine)||Array.isArray(theirs))) return mergeList(base,mine,theirs,path,key,ctx);
-  if(hasId(mine)&&hasId(theirs)&&FOOD_ITEM.test(path)) return mergeFood(isObj(base)?base:undefined,mine,theirs);
+  if(hasId(mine)&&hasId(theirs)&&(path==="lifts.*"||FOOD_ITEM.test(path))) return mergeById(isObj(base)?base:undefined,mine,theirs);
   if(isObj(mine)&&isObj(theirs)&&/^stack\.[^.]+$/.test(path)) return mergeStackDay(isObj(base)?base:undefined,mine,theirs,path,ctx);
-  if(isObj(mine)&&isObj(theirs)&&!ATOMIC.test(path)) return mergeObject(base,mine,theirs,path,ctx);
+  if(STAMPED.test(path)||(RUN_EDIT.test(path)&&isObj(mine)&&isObj(theirs)&&(dated(mine)||dated(theirs)))) return mergeStamped(base,mine,theirs);
+  if(isObj(mine)&&isObj(theirs)&&!ATOMIC.test(path)){
+    var both=mergeObject(base,mine,theirs,path,ctx);
+    // a set or exercise put back after a delete keeps the later time, or the old tombstone would drop it again
+    if(RESTORABLE.test(path)) ["ts","rev"].forEach(function(k){ if(num(mine[k])&&num(theirs[k])) both[k]=Math.max(num(mine[k]),num(theirs[k])); });
+    return both;
+  }
   if(same(mine,theirs)) return mine;
   if(base===undefined){ if(isBlank(mine)!==isBlank(theirs)) return isBlank(mine)?theirs:mine; }
   else if(same(mine,base)) return theirs;
@@ -311,8 +473,8 @@ function mergeObject(base,mine,theirs,path,ctx){
   var out={}, keys=Object.keys(theirs);
   Object.keys(mine).forEach(function(k){ if(!Object.prototype.hasOwnProperty.call(theirs,k)) keys.push(k); });
   keys.forEach(function(k){
-    var own=function(o){ return isObj(o)&&Object.prototype.hasOwnProperty.call(o,k)?o[k]:undefined; };
-    var v=merge(own(base),own(mine),own(theirs),path?path+"."+k:k,ctx);
+    var at=function(o){ return own(o,k)?o[k]:undefined; };
+    var v=merge(at(base),at(mine),at(theirs),path?path+"."+k:k,ctx);
     if(v!==undefined) out[k]=v;
   });
   return out;
@@ -344,12 +506,70 @@ function tombstones(a,b){
   return out;
 }
 
+/* sets logged from a workout card, per day and exercise */
+function cardSets(d){
+  var n=Object.create(null);
+  d.lifts.forEach(function(x){ if(hasId(x)){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
+  return n;
+}
+/* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
+ * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
+ * nowhere on its day. The card comes back from the copy that still has it (the later one, if both do), else it is
+ * made from the sets. Its rev is one past the tombstone, so every device gets the same record and keeps it. */
+function keepCards(doc,mine,theirs,ctx){
+  doc.lifts.forEach(function(x){
+    var day=own(doc.log,x.d)?doc.log[x.d]:null;
+    if(!hasId(x)||!isObj(day)) return;
+    var name=x.lift.toLowerCase(), at=ctx.deleted["log."+x.d+".exercises|"+name+"#0"];
+    var named=function(z){ return exerciseKey(z)===name; };
+    if(at===undefined||(day.exercises||[]).some(named)) return;
+    var place=(day.exercises||[]).length, card=null;
+    [mine,theirs].forEach(function(d){
+      var list=(own(d.log,x.d)&&d.log[x.d].exercises)||[], y=list.filter(named)[0];
+      if(!y) return;
+      var later=!card?1:editedAt(y)-editedAt(card)||(json(y)>json(card)?1:-1);
+      if(later>0){ card=y; place=list.indexOf(y); }
+    });
+    if(card) card=clone(card);
+    else{
+      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
+      card={name:x.lift,target:n,done:n};
+    }
+    card.rev=at+1;
+    day.exercises=(day.exercises||[]).slice();
+    day.exercises.splice(Math.min(place,day.exercises.length),0,card);
+  });
+}
+/* An exercise's done count is its card's sets plus, on older days, checkmarks with no set behind them. Merged as
+ * a plain number it drifts from the sets: two devices that each delete (or log) a set both say "one less".
+ * So only the checkmark part merges as a number, and the sets that survived the merge are counted. */
+function countSets(doc,base,mine,theirs,ctx){
+  var now=cardSets(doc), sides=[base,mine,theirs].map(function(d){ return d?{log:d.log,sets:cardSets(d)}:null; });
+  Object.keys(doc.log).forEach(function(day){
+    ((doc.log[day]||{}).exercises||[]).forEach(function(x){
+      var name=exerciseKey(x), k=day+"|"+name;
+      var ticks=sides.map(function(s){
+        var e=s&&own(s.log,day)?s.log[day]:null;
+        var y=((e&&e.exercises)||[]).filter(function(z){ return exerciseKey(z)===name; })[0];
+        return y?(num(y.done)||0)-(s.sets[k]||0):undefined;
+      });
+      var done=Math.max(0,(merge(ticks[0],ticks[1],ticks[2],"done",ctx)||0)+(now[k]||0));
+      if(done!==(num(x.done)||0)) x.done=done;
+    });
+  });
+}
+
 function mergeDocs(base,mine,theirs,preferMine){
   var deleted=tombstones(mine.meta.deleted,theirs.meta.deleted);
-  var doc=merge(base||undefined,mine,theirs,"",{preferMine:preferMine,deleted:deleted});
+  var ctx={preferMine:preferMine,deleted:deleted};
+  var doc=clone(merge(base||undefined,mine,theirs,"",ctx)); // a copy: countSets must not change its inputs
+  keepCards(doc,mine,theirs,ctx);
+  countSets(doc,base,mine,theirs,ctx);
   doc.meta.deleted=deleted;
   // coach cards are a short-lived cache; without this, pruned days would keep coming back
   Object.keys(doc.coachToday).sort().slice(0,-8).forEach(function(d){ delete doc.coachToday[d]; });
+  newest(doc.suggestions,SUGGESTIONS_MAX); // the same for these two windows
+  newest(doc.resolved,RESOLVED_MAX);
   return doc;
 }
 
@@ -404,22 +624,33 @@ function reconcile(base,local,remote,boot){
 function importBackup(current,file){
   var mine=normalize(clone(current)), theirs=normalize(clone(file));
   var at=stamp(mine), deleted=mine.meta.deleted;
+  /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync. So does
+   * a run edit or a lift adjustment. One the file only says was taken back stays out of the merge, where its time
+   * could beat one made here: restoring never removes. */
+  ["split","programs","liftPlan","runPlan"].forEach(function(f){
+    Object.keys(theirs[f]).forEach(function(k){
+      var x=theirs[f][k];
+      if((f==="liftPlan"||f==="runPlan")&&isObj(x)&&x.cleared===true){ delete theirs[f][k]; return; }
+      if(isObj(file)&&own(file[f],k)&&isObj(x)&&!same(x,mine[f][k])) x.ts=at;
+    });
+  });
   function revive(path,list){
     keyed(list,listKey(path)).forEach(function(e){ if(isObj(e.x)&&isDeleted(deleted,path,e.k,e.x)) e.x.rev=at; });
   }
-  /* An id-bearing food merges whole, by edit time, so a current copy edited after the backup would beat
+  /* An id-bearing food or set merges whole, by edit time, so a current copy edited after the backup would beat
    * the file. Where the file's copy differs, it is stamped as the newest edit: it wins here, and keeps
    * winning on the next sync with the cloud and on other devices. Legacy entries already let the file win
    * field by field. */
-  function restoreFood(day){
-    var cur=index(keyed(mine.food[day],foodKey));
-    keyed(theirs.food[day],foodKey).forEach(function(e){
+  function fileWins(here,inFile,key){
+    var cur=index(keyed(here,key));
+    keyed(inFile,key).forEach(function(e){
       var x=e.x, now=cur[e.k];
-      if(hasId(x)&&now!==undefined&&!same(x,now)) x.rev=Math.max(at,foodAt(now)+1);
+      if(hasId(x)&&now!==undefined&&!same(x,now)) x.rev=Math.max(at,editedAt(now)+1);
     });
   }
   Object.keys(LISTS).forEach(function(path){ revive(path,theirs[path]); });
-  Object.keys(theirs.food).forEach(function(day){ revive("food."+day,theirs.food[day]); restoreFood(day); });
+  fileWins(mine.lifts,theirs.lifts,liftKey);
+  Object.keys(theirs.food).forEach(function(day){ revive("food."+day,theirs.food[day]); fileWins(mine.food[day],theirs.food[day],foodKey); });
   Object.keys(theirs.log).forEach(function(day){ revive("log."+day+".exercises",theirs.log[day]&&theirs.log[day].exercises); });
   var doc=clone(mergeDocs(null,mine,theirs,false));
   doc.meta.updated=at;
@@ -433,7 +664,8 @@ function hasRecords(d){
   /* a Daily Stack day counts once a habit on it was tapped (checked or unchecked); an empty day does not */
   if(Object.keys(d.stack).some(function(day){ return HABITS.some(function(h){ return typeof d.stack[day][h]==="boolean"; }); })) return true;
   var logged=Object.keys(d.log).some(function(day){ var e=d.log[day]; return !!(e.kind||(e.exercises&&e.exercises.length)||e.done||e.finished||e.sets); });
-  return logged||Object.keys(d.races).length>0||Object.keys(d.runPlan).length>0||!!d.runProfile||!!d.shoes;
+  var edited=["split","programs"].some(function(f){ return Object.keys(d[f]).some(function(k){ return num(d[f][k].ts)>0; }); });
+  return logged||edited||Object.keys(d.races).length>0||Object.keys(d.runPlan).length>0||!!d.runProfile||!!d.shoes;
 }
 /* A backup file: an object whose known fields have the right shape, holding at least one readable record. */
 function isBackup(x){
@@ -448,7 +680,7 @@ function isBackup(x){
 /* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
 function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
 
-var api={CHAT_MAX:CHAT_MAX,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

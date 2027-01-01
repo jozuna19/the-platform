@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
-import { autoDowngrade } from "../domain/run";
+import { joinUndos, undoChanges, type Undo } from "../domain/changes";
 import { coachKey, todayPayload } from "../domain/coach";
 import { createPwa } from "./pwa";
 import { createStore } from "./store";
@@ -38,17 +38,37 @@ export const sheet = atom<SheetState | null>(null);
 export const openSheet = (id: string, props?: any) => sheet.set({ id, props });
 export const closeSheet = () => sheet.set(null);
 
-export const toastMessage = atom<{ text: string; n: number } | null>(null);
+export interface ToastAction { label: string; run: () => void }
+export const toastMessage = atom<{ text: string; n: number; action?: ToastAction } | null>(null);
+/* one with a button stays long enough to reach it */
+export const TOAST_MS = 2200, TOAST_ACTION_MS = 6000;
 let toasts = 0;
-export function toast(text: string) {
+export function toast(text: string, action?: ToastAction) {
   const n = ++toasts;
-  toastMessage.set({ text, n });
-  window.setTimeout(() => { if (toastMessage.get()?.n === n) toastMessage.set(null); }, 2200);
+  toastMessage.set({ text, n, action });
+  window.setTimeout(() => { if (toastMessage.get()?.n === n) toastMessage.set(null); }, action ? TOAST_ACTION_MS : TOAST_MS);
 }
 export const flash = atom<string | null>(null);
 export function showFlash(text: string) {
   flash.set(text);
   window.setTimeout(() => flash.set(null), 2400);
+}
+
+/* the last plan change, while it can still be taken back with one tap */
+export const UNDO_MS = 60000;
+export const undoable = atom<Undo | null>(null);
+export function offerUndo(list: Undo[]) {
+  if (!list.length) return;
+  const undo = joinUndos(list);
+  undoable.set(undo);
+  window.setTimeout(() => { if (undoable.get() === undo) undoable.set(null); }, UNDO_MS);
+}
+export function takeBack() {
+  const undo = undoable.get();
+  if (!undo) return;
+  undoable.set(null);
+  const r = undoChanges(store, undo);
+  toast(!r.ok ? r.error : store.saved ? "Undone" : "Undone on this screen only. It isn't saved yet.");
 }
 
 export function goTab(next: Tab) {
@@ -103,17 +123,12 @@ export async function refreshCoachCard(force = false) {
   coachCardState.set("idle");
 }
 
-function afterData() {
-  if (autoDowngrade(store, today.get())) toast("Recovery is red, today swapped to easy");
-  void refreshCoachCard();
-}
-
 export async function pullStrava(force = false) {
   if (!store.connected()) return;
   const j = await store.api("/strava/activities?days=400" + (force ? "&force=1" : ""), undefined, "GET");
   if (!j) return;
   store.setStrava({ connected: !!j.connected, acts: j.acts || [], fetchedAt: j.fetchedAt || Date.now(), athlete: j.athlete || null });
-  afterData();
+  void refreshCoachCard();
 }
 export async function connectStrava() {
   if (!store.connected()) return toast("Connect cloud sync first");
@@ -129,7 +144,7 @@ export async function disconnectStrava() {
 }
 
 export function syncAll() {
-  void store.syncNow().then(afterData);
+  void store.syncNow().then(() => refreshCoachCard());
   void store.pullHealth();
   void pullStrava(false);
 }

@@ -4,7 +4,8 @@
  * Routes (all require  Authorization: Bearer <APP_TOKEN>):
  *   GET  /state      -> returns John's saved JSON blob (or {}), revision in the X-State-Rev header
  *   PUT  /state      -> saves the JSON blob (whole-document). Send X-State-Rev to save only if nobody
- *                       saved since that read; a stale revision gets 409 {rev, state} (see state.js)
+ *                       saved since that read; a stale revision gets 409 {rev, state}, and an app build too old
+ *                       for the stored split gets 426 (see state.js)
  *   POST /ai/parse   -> { text } -> parses a spoken/typed food entry into
  *                       structured items via Anthropic (key stays server-side)
  *   POST /ai/today   -> today's run-coach card (headline + why + call) from live data
@@ -23,11 +24,12 @@
  * Secrets: ELEVENLABS_API_KEY (voice). Vars (wrangler.toml): ALLOWED_ORIGIN, AI_MODEL, COACH_MODEL (optional), STRAVA_CLIENT_ID, APP_URL
  */
 
-import { HEALTH_KEY, HealthStore } from "./health.js";
+import { dayInNewYork, HEALTH_KEY, HealthStore } from "./health.js";
 import {
   COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, NO_DASHES, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem,
 } from "./prompts.js";
-import { REV_HEADER, StateStore, stateFallback } from "./state.js";
+import { APP_HEADER, REV_HEADER, StateStore, stateFallback } from "./state.js";
+import { CHAT_TOOLS, isClientTool, LEGACY_NOTE, LEGACY_RESULT, LEGACY_TOOLS } from "./tools.js";
 
 export { HealthStore, StateStore };
 
@@ -40,7 +42,7 @@ function cors(env) {
   return {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
     "Access-Control-Allow-Methods": "GET,PUT,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization," + REV_HEADER,
+    "Access-Control-Allow-Headers": "Content-Type,Authorization," + REV_HEADER + "," + APP_HEADER,
     "Access-Control-Expose-Headers": REV_HEADER,
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
@@ -113,20 +115,6 @@ async function parseFood(text, env) {
   return Array.isArray(parsed.items) ? parsed.items : [];
 }
 
-const CHAT_TOOLS = [
-  { type: "web_search_20250305", name: "web_search", max_uses: 3 },
-  { name: "log_food", description: "Log food John ate to today's food log.", input_schema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { name: {type:"string"}, amt: {type:"string"}, cal:{type:"number"}, protein:{type:"number"}, carbs:{type:"number"}, fat:{type:"number"}, fiber:{type:"number"} }, required:["name","cal","protein"] } } }, required: ["items"] } },
-  { name: "log_weight", description: "Record John's bodyweight for today.", input_schema: { type: "object", properties: { lb: {type:"number"} }, required:["lb"] } },
-  { name: "log_lift", description: "Record a strength set.", input_schema: { type: "object", properties: { lift:{type:"string"}, wt:{type:"number"}, reps:{type:"number"} }, required:["lift","wt","reps"] } },
-  { name: "remember", description: "Save a durable fact about John for future conversations.", input_schema: { type: "object", properties: { note:{type:"string"} }, required:["note"] } },
-  { name: "edit_plan", description: "Change John's running plan: add, resize, move, or remove runs by date. He sees the change instantly on the Run tab.", input_schema: { type:"object", properties:{ changes:{ type:"array", items:{ type:"object", properties:{ date:{type:"string",description:"YYYY-MM-DD of the run to change or add"}, type:{type:"string",enum:["easy","tempo","interval","long","race","shake"]}, mi:{type:"number"}, note:{type:"string"}, moveTo:{type:"string",description:"YYYY-MM-DD to move this run to"}, remove:{type:"boolean"} }, required:["date"] } } }, required:["changes"] } },
-  { name: "rebuild_plan", description: "Regenerate John's whole running plan from his profile with any changes: new goal time ('best' clears it), run days, long-run day, workout day, current weekly miles, longest run, build style, or a new race/time-trial result. Paces and every future run recompute. Use when he changes goals or schedule, or after a race he tells you about.", input_schema: { type:"object", properties:{ goalTime:{type:"string",description:"h:mm:ss for the goal race, or 'best'"}, runDays:{type:"array",items:{type:"string"},description:"weekday names e.g. ['Tue','Thu','Sat','Sun']"}, longDay:{type:"string"}, workoutDay:{type:"string"}, weeklyMi:{type:"number"}, longMi:{type:"number"}, push:{type:"boolean"}, resultDist:{type:"string",enum:["1 mi","5K","10K","10 mi","Half","Marathon"]}, resultTime:{type:"string"} } } },
-  { name: "edit_race", description: "Add, fix, or remove a race on John's calendar (name is the key).", input_schema: { type:"object", properties:{ name:{type:"string"}, date:{type:"string"}, where:{type:"string"}, dist:{type:"string"}, goal:{type:"boolean"}, done:{type:"boolean"}, result:{type:"string"}, remove:{type:"boolean"} }, required:["name"] } },
-  { name: "strava_run_detail", description: "Fetch FULL detail for one of John's Strava activities by its id (ids are in CONTEXT.running.recentActivities): mile splits with pace and HR, laps, best efforts (1K, 1 mile, 5K...), HR zone minutes, cadence, calories, elevation, temperature, perceived exertion, description. Use this whenever he asks to break down, analyze, or compare a run.", input_schema: { type:"object", properties:{ id:{type:"number"} }, required:["id"] } },
-  { name: "log_feel", description: "Record how John feels today for the run coach.", input_schema: { type: "object", properties: { mood:{type:"string", enum:["wrecked","tired","good","great"]}, tags:{type:"array", items:{type:"string"}} }, required:["mood"] } },
-];
-const CLIENT_TOOLS = { log_food:1, log_weight:1, log_lift:1, remember:1, log_feel:1, edit_plan:1, edit_race:1, rebuild_plan:1 };
-
 // Coach-facing calls (chat + today card) can run on a stronger model than food parsing.
 function coachModel(env) { return env.COACH_MODEL || env.AI_MODEL || "claude-haiku-4-5-20251001"; }
 
@@ -136,7 +124,7 @@ async function anthropic(system, tools, messages, env, opts) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: o.model || env.AI_MODEL || "claude-haiku-4-5-20251001", max_tokens: o.maxTokens || 1024, system, tools, messages }),
+    body: JSON.stringify({ model: o.model || env.AI_MODEL || "claude-haiku-4-5-20251001", max_tokens: o.maxTokens || 1024, system, tools, messages, tool_choice: o.toolChoice }),
   });
   if (!r.ok) { const t = await r.text(); throw new Error("anthropic " + r.status + ": " + t.slice(0, 300)); }
   return r.json();
@@ -318,7 +306,7 @@ function runDigest(acts) {
     ftPerMi: mi ? Math.round(rs.reduce((s, a) => s + a.elevFt, 0) / mi) : null, longest: rs.reduce((m, a) => Math.max(m, a.mi), 0) }; };
   return {
     note: "Every run since the start of his Strava history window. eff = meters per heartbeat (higher = fitter). ft/mi = climbing per mile; he trains almost only on hilly park routes (~80-110 ft/mi), so his flat-road race pace runs faster than his training pace at the same effort.",
-    last28: sum(win(0, 28)), prior28: sum(win(28, 56)), thisYear: sum(runs.filter((a) => a.date >= new Date().getFullYear() + "-01-01")),
+    last28: sum(win(0, 28)), prior28: sum(win(28, 56)), thisYear: sum(runs.filter((a) => a.date >= dayInNewYork(now).slice(0, 4) + "-01-01")),
     monthly, runs: rows
   };
 }
@@ -339,7 +327,7 @@ async function runDebrief(env, id, force) {
   return out;
 }
 async function runInsights(env, body, force) {
-  const day = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const day = dayInNewYork(Date.now()); // John's calendar day, in summer and winter time
   const key = "insights:v" + PROMPT_VERSION + ":" + day;
   if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
   const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
@@ -355,6 +343,12 @@ async function runInsights(env, body, force) {
   return out;
 }
 
+const MAX_STEPS = 6; // model calls in one exchange, across the rounds with the app
+const UNREPORTED = "NOT SAVED as far as you know: the app did not report back on this call. Tell him it may not have gone through.";
+const CUT_OFF = "My answer got cut off before I could send that to the app, so it was not saved. Ask me again.";
+/* One exchange with the coach. Without `confirm` (an older app) it answers in one go and the app applies
+ * `actions` afterwards. With it, a client tool call ends the request as {pending, actions, resume}: the app
+ * runs the actions and calls again with the same messages plus {resume, results: [{id, content, is_error}]}. */
 async function chatCoach(body, env) {
   const ctx = body.context ? ("CONTEXT (live data):\n" + JSON.stringify(body.context)) : "";
   let hist = "";
@@ -370,7 +364,8 @@ async function chatCoach(body, env) {
     ? "\n\nSPOKEN MODE: John is talking to you out loud and your reply will be read aloud by a voice. Answer like a person talking: 1 to 4 short natural sentences, no lists, no tables, no headers, no links, no emoji, no symbols. Say numbers the way you'd speak them. If he asks for something long (a full plan, a breakdown), give the short spoken version and say the details are in the chat."
     : "";
   const brain = await loadBrain(env);
-  const system = systemWithBrain(COACH_SYSTEM, brain, [ctx, hist, mem].filter(Boolean).join("\n\n") + toneLine + voiceLine);
+  const confirm = body.confirm === true; // this app runs the tools and reports back before the reply is written
+  const system = systemWithBrain(COACH_SYSTEM, brain, [ctx, hist, mem].filter(Boolean).join("\n\n") + toneLine + voiceLine + (confirm ? "" : LEGACY_NOTE));
   // Drop empty/"Done." assistant turns from history: if the model sees itself answering "Done." it copies the pattern.
   const isFiller = (m) => m.role === "assistant" && (!m.content || /^\s*done\.?\s*$/i.test(String(m.content)));
   const raw = (Array.isArray(body.messages) ? body.messages.slice(-24) : []).filter((m) => !isFiller(m));
@@ -386,37 +381,56 @@ async function chatCoach(body, env) {
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   const lastText = typeof (lastUser && lastUser.content) === "string" ? lastUser.content : "";
   const research = /\b(research|deep ?dive|look (it|this|that|them)? ?up|verify|fact.?check|sources?|links?|compare|find me|search)\b/i.test(lastText);
-  const tools = CHAT_TOOLS.map((t) => (t.name === "web_search" ? { ...t, max_uses: research ? 8 : 3 } : t));
+  const tools = (confirm ? CHAT_TOOLS : LEGACY_TOOLS).map((t) => (t.name === "web_search" ? { ...t, max_uses: research ? 8 : 3 } : t));
   const actions = [];
-  let replyParts = [];
-  const sources = [];
   const stops = [];
-  // Agent loop: let the model call client tools (log_food/weight/lift/remember),
-  // acknowledge each so its turn continues, and capture the final spoken reply.
-  for (let step = 0; step < 4; step++) {
-    const data = await anthropic(system, tools, messages, env, { model: coachModel(env), maxTokens: research ? 8000 : 4096 });
+  // Picking up after the app ran the tool calls: the turns so far, then what really happened to each call.
+  const back = confirm && body.resume && Array.isArray(body.resume.turns) && body.resume.turns.length ? body.resume : null;
+  const turns = back ? back.turns.slice() : []; // everything added to the conversation in this exchange
+  const replyParts = back && Array.isArray(back.said) ? back.said.slice() : [];
+  const sources = back && Array.isArray(back.sources) ? back.sources.slice() : [];
+  const add = (role, content) => { const m = { role, content }; turns.push(m); messages.push(m); };
+  if (back) {
+    messages.push(...turns);
+    const told = new Map((Array.isArray(body.results) ? body.results : []).map((r) => [r && r.id, r]));
+    const calls = turns[turns.length - 1].content.filter((b) => b.type === "tool_use" && isClientTool(b.name));
+    add("user", calls.map((b) => {
+      const r = told.get(b.id);
+      return { type: "tool_result", tool_use_id: b.id, content: r ? String(r.content) : UNREPORTED, is_error: r ? !!r.is_error : true };
+    }).concat(Array.isArray(back.server) ? back.server : []));
+  }
+  // Agent loop: the model calls tools and then answers. With `confirm` the loop stops at every client tool call
+  // and waits for the app's real result, so the model never confirms a change it only asked for.
+  for (let step = back ? Number(back.step) || 0 : 0; step < MAX_STEPS; step++) {
+    const last = step === MAX_STEPS - 1; // out of rounds: answer in words
+    const data = await anthropic(system, tools, messages, env, { model: coachModel(env), maxTokens: research ? 8000 : 4096, toolChoice: last ? { type: "none" } : undefined });
     const blocks = data.content || [];
     // collect web-search citations so the app can show real links
     blocks.forEach((b) => { (b.citations || []).forEach((c) => { if (c && c.url && !sources.includes(c.url)) sources.push(c.url); }); });
     // cited text arrives as many adjacent fragments; join with "" so sentences don't break mid-line
     const txt = blocks.filter((b) => b.type === "text" && b.text).map((b) => b.text).join("").replace(/[ \t]+\n/g, "\n").trim();
-    if (txt) replyParts.push(txt);
-    const clientCalls = blocks.filter((b) => b.type === "tool_use" && CLIENT_TOOLS[b.name]);
+    const clientCalls = blocks.filter((b) => b.type === "tool_use" && isClientTool(b.name));
     const serverCalls = blocks.filter((b) => b.type === "tool_use" && b.name === "strava_run_detail");
+    const calling = clientCalls.length > 0;
+    // a tool call in a reply that stopped for another reason (too long, refused) is cut off: it is never run
+    const cut = !["tool_use", "pause_turn"].includes(data.stop_reason) && blocks.some((b) => b.type === "tool_use");
+    // words written next to a tool call were written before anything was saved, so they are never shown
+    if (txt && !calling && !cut) replyParts.push(txt);
     stops.push(data.stop_reason + (txt ? "" : ":notext"));
-    if (data.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: blocks }); continue; }
+    if (cut && calling) { replyParts.push(CUT_OFF); break; }
+    if (data.stop_reason === "pause_turn") { add("assistant", blocks); continue; }
     if (data.stop_reason !== "tool_use" || (!clientCalls.length && !serverCalls.length)) break;
-    // record the actions for the client to actually execute
-    clientCalls.forEach((b) => actions.push({ tool: b.name, input: b.input }));
     // server tools run here and hand real data back to the model
-    const results = clientCalls.map((b) => ({ type: "tool_result", tool_use_id: b.id, content: "Applied in the app. Now answer John in plain words: confirm what changed and respond to anything else he asked." }));
+    const server = [];
     for (const b of serverCalls) {
       let content = "Not found.";
       try { const det = detailForCoach(await stravaDetail(env, Number(b.input && b.input.id))); if (det) content = JSON.stringify(det); } catch (e) { content = "Error: " + String(e.message || e); }
-      results.push({ type: "tool_result", tool_use_id: b.id, content });
+      server.push({ type: "tool_result", tool_use_id: b.id, content });
     }
-    messages.push({ role: "assistant", content: blocks });
-    messages.push({ role: "user", content: results });
+    add("assistant", blocks);
+    clientCalls.forEach((b) => actions.push({ id: b.id, tool: b.name, input: b.input }));
+    if (confirm && calling) return { pending: true, actions, resume: { turns, server, step: step + 1, said: replyParts, sources }, stops };
+    add("user", clientCalls.map((b) => ({ type: "tool_result", tool_use_id: b.id, content: LEGACY_RESULT })).concat(server));
   }
   let reply = replyParts.join("\n").trim();
   if (!reply) {
@@ -430,12 +444,13 @@ async function chatCoach(body, env) {
           ? { role: "user", content: last.content + "\n\n" + note }
           : { role: "user", content: [...last.content, { type: "text", text: note }] };
       } else retry.push({ role: "user", content: note });
-      const data = await anthropic(system, tools, retry, env, { model: coachModel(env), maxTokens: 4096 });
+      const data = await anthropic(system, tools, retry, env, { model: coachModel(env), maxTokens: 4096, toolChoice: { type: "none" } });
       reply = (data.content || []).filter((b) => b.type === "text" && b.text).map((b) => b.text).join("").trim();
       stops.push("retry:" + data.stop_reason + (reply ? "" : ":notext"));
     } catch (e) { stops.push("retry:error:" + String(e.message || e).slice(0, 80)); }
   }
-  if (!reply) reply = actions.length ? "Updated it in the app." : "Sorry, I glitched there. Ask me again?";
+  // never a claim that something saved: the app's own notes say what it did
+  if (!reply) reply = actions.length || back ? "I lost my words there. The notes in this chat show what the app did with it." : "Sorry, I glitched there. Ask me again?";
   if (sources.length && !/sources?:/i.test(reply)) reply += "\n\nSources:\n" + sources.slice(0, 8).join("\n");
   return { reply, actions, sources, stops };
 }

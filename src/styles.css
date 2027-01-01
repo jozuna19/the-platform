@@ -263,10 +263,30 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .day-k { font-size: 11px; font-weight: 700; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ember); }
 .day[data-tone="run"] .day-k { color: var(--cyan); }
 .day[data-tone="rest"] .day-k { color: var(--muted); }
+/* the second session of a day that holds a lift and a run */
+.day-k2 { font-size: 11px; font-weight: 700; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ember); }
+.day-k2[data-tone="run"] { color: var(--cyan); }
 .day-mark { height: 11px; color: var(--emerald); line-height: 0; }
 .day[aria-current="date"] { border-color: var(--line-2); box-shadow: inset 0 -2px 0 var(--cyan); }
 .day[aria-pressed="true"] { border-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 12%, var(--surface)); }
 .day[data-done] { border-color: color-mix(in srgb, var(--emerald) 55%, transparent); }
+
+/* ---------- plan changes ---------- */
+.changes { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.changes li { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.changes-what { font-size: 12px; color: var(--muted); }
+.changes s { color: var(--muted); text-decoration-thickness: 1px; }
+.undobar {
+  position: fixed; z-index: 21; left: 50%; transform: translateX(-50%); bottom: calc(var(--dock-h) + 26px + env(safe-area-inset-bottom));
+  width: min(440px, calc(100% - 20px)); display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 8px 8px 8px 14px; border-radius: var(--r-s); background: var(--glass-strong); border: 1px solid var(--emerald); font-size: 13px;
+}
+.undobar[data-inline] { position: static; transform: none; width: 100%; }
+.undobar > span { min-width: 0; overflow-wrap: anywhere; }
+.undobar .btn { flex: none; }
+.spliteditor { display: flex; flex-direction: column; gap: 6px; }
+.splitrow { display: grid; grid-template-columns: 38px minmax(0, 1.2fr) minmax(0, 1fr); align-items: center; gap: 6px; font-size: 13px; }
+.splitrow[data-changed] b { color: var(--cyan); }
 
 /* ---------- today ---------- */
 .countdown {
@@ -394,10 +414,19 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .set-n { width: 14px; font-size: 12px; }
 .set[data-state="next"] { color: var(--text); background: var(--fill); font-weight: 700; }
 .set[data-state="done"] { color: var(--text); }
-.set[data-state="done"] svg { color: var(--emerald); }
-.set[role="button"] { cursor: pointer; }
-.set[data-state="edit"] { color: var(--text); background: var(--fill); }
-.set[data-state="edit"] input { width: 76px; min-height: 44px; padding: 4px 8px; font-size: 16px; }
+.set[data-state="done"] > svg { color: var(--emerald); }
+.set[data-editing] { background: var(--fill); }
+/* a logged set's weight and reps: fields that read as text until tapped */
+.set-vals { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.set-vals small { font-size: 12px; color: var(--muted); }
+.set-input {
+  width: 62px; min-height: 44px; padding: 4px 2px; text-align: center; font-size: 16px; cursor: pointer;
+  background: none; border-color: transparent; -moz-appearance: textfield; appearance: textfield;
+}
+.set-input::-webkit-inner-spin-button, .set-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.set-input:focus { cursor: text; background: var(--fill); border-color: var(--line-2); }
+.set-x { color: var(--muted); }
+td .set-input { width: 56px; text-align: left; }
 .logger { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 /* barbell plates per side, under the weight; updates as the weight changes */
 .plates { grid-column: 1 / -1; margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
@@ -603,6 +632,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   opacity: 0; pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
 }
 .toast[data-on] { opacity: 1; transform: translate(-50%, 0); }
+.toast[data-action] { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 16px; pointer-events: auto; }
+.toast button { min-width: 60px; min-height: 44px; font-weight: 900; text-decoration: underline; text-underline-offset: 3px; }
 .prflash {
   position: fixed; z-index: 55; left: 50%; top: 38%; transform: translate(-50%, -50%); padding: 20px 26px; max-width: 90vw; text-align: center;
   border-radius: 14px; background: var(--glass-strong); font-weight: 900; font-size: 19px; --bracket: var(--ember);

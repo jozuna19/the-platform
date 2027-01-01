@@ -5,14 +5,14 @@ import { DEFAULT_TARGETS, targetsFor } from "../src/domain/food";
 import { dayMuscles, musclesFor, runMuscles } from "../src/domain/muscles";
 import { MARATHON_DAY, RUN_PLAN, splitRun } from "../src/domain/run";
 import { gapDays } from "../src/domain/dates";
-import { plannedKind, prefill, sessionFor, SPLIT } from "../src/domain/training";
+import { plannedKind, prefill, sessionFor, splitDay } from "../src/domain/training";
 
 const doc = (extra: Partial<Doc> = {}): Doc => Sync.normalize(extra);
 const MON = "2026-12-28";
 
 describe("weekly split", () => {
   test("is Lower, Push, Tempo, Pull, Easy, Long, Rest from Monday", () => {
-    expect([1, 2, 3, 4, 5, 6, 0].map((d) => SPLIT[d].label)).toEqual(["Lower", "Push", "Tempo", "Pull", "Easy", "Long", "Rest"]);
+    expect([1, 2, 3, 4, 5, 6, 0].map((d) => splitDay(doc(), d).label)).toEqual(["Lower", "Push", "Tempo", "Pull", "Easy", "Long", "Rest"]);
   });
 
   test("names the run days once the built-in plan is over, and stays quiet inside it", () => {

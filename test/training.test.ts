@@ -2,13 +2,16 @@
 import { describe, expect, test } from "vitest";
 import { createStore, type Store } from "../src/data/store";
 import { Sync } from "../src/data/sync";
-import type { Doc } from "../src/data/types";
+import type { Doc, ProgramItem } from "../src/data/types";
 import { MUSCLES, musclesFor, type Muscle } from "../src/domain/muscles";
 import {
-  addExercise, chosenKind, DAY_KINDS, isDayDone, isDayKind, isLiftKind, setsSummary, suggestions, deleteLift, DOUBLE_TAP_MS, editSet, KIND_ORDER, LIBRARY, liftingKindFor, loggedOn, loggedSets, logSet,
-  plannedKind, PROGRAM, removeExercise, sessionFor, setKind, setsOn, undoSet,
+  addExercise, chosenKind, DAY_KINDS, isDayDone, isDayKind, isLiftKind, setsSummary, suggestions, deleteSet, DOUBLE_TAP_MS, editSet, kindOrder, LIBRARY, liftingKindFor, loggedOn, loggedSets, logSet,
+  plannedKind, removeExercise, sessionFor, setKind, setsOn, undoSet,
 } from "../src/domain/training";
 import { applyAction } from "../src/domain/coach";
+
+/* the built-in programs every document starts with */
+const PROGRAM: Record<string, ProgramItem[]> = Object.fromEntries(Object.entries(Sync.DEFAULT_PROGRAMS).map(([k, d]) => [k, d.items]));
 
 const MON = "2026-12-28"; // Lower
 const WED = "2026-12-30"; // Tempo run
@@ -192,7 +195,7 @@ describe("Strength log deletes keep the workout count in step", () => {
     logSet(store, MON, "Back Squat", 285, 5, tick());
     store.db.log[MON].finished = true;
     const last = store.db.lifts[1];
-    expect(deleteLift(store, last)).toBe(true);
+    expect(deleteSet(store, last)).toMatchObject({ record: last, index: 1 });
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
     expect(store.db.log[MON].finished).toBe(false);
     expect(store.db.lifts.map((x) => x.wt)).toEqual([275]);
@@ -202,14 +205,14 @@ describe("Strength log deletes keep the workout count in step", () => {
     const store = localStore();
     logSet(store, MON, "Back Squat", 275, 6, tick());
     store.db.lifts.push({ lift: "Back Squat", wt: 135, reps: 10, d: MON, ts: store.stamp() });
-    deleteLift(store, store.db.lifts[1]);
+    deleteSet(store, store.db.lifts[1]);
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
   });
 
   test("a lift that is already gone changes nothing", () => {
     const store = localStore();
     logSet(store, MON, "Back Squat", 275, 6, tick());
-    expect(deleteLift(store, { lift: "Back Squat", wt: 1, reps: 1, d: MON, ts: 1 })).toBe(false);
+    expect(deleteSet(store, { lift: "Back Squat", wt: 1, reps: 1, d: MON, ts: 1 })).toBeNull();
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
   });
 });
@@ -317,7 +320,7 @@ describe("adding an exercise on a run or rest day", () => {
   });
 
   test("the kind picker no longer offers Soccer", () => {
-    expect(KIND_ORDER).not.toContain("soccer");
+    expect(kindOrder(localStore().db)).not.toContain("soccer");
     expect(Object.values(DAY_KINDS).map((k) => k.name)).not.toContain("Soccer");
   });
 
@@ -340,8 +343,8 @@ describe("an unknown day kind never breaks drawing", () => {
 
   test.each(["bad", "constructor", "toString", "__proto__", 42])("kind %s is treated as no choice", (kind) => {
     const store = withBadKind(kind);
-    expect(isDayKind(kind)).toBe(false);
-    expect(isLiftKind(kind as any)).toBe(false);
+    expect(isDayKind(store.db, kind)).toBe(false);
+    expect(isLiftKind(store.db, kind as any)).toBe(false);
     expect(chosenKind(store.db, MON)).toBeNull();
     expect(plannedKind(store.db, MON)).toBe("legs"); // falls back to the weekly split
     expect(() => isDayDone(store.db, MON)).not.toThrow();
@@ -352,7 +355,7 @@ describe("an unknown day kind never breaks drawing", () => {
 
   test("logged exercises under a bad kind still read as a lifting day", () => {
     const store = withBadKind("bad", { exercises: [{ name: "Bench", scheme: "3 × 5", target: 3, done: 1 }] });
-    expect(isLiftKind(chosenKind(store.db, MON))).toBe(true);
+    expect(isLiftKind(store.db, chosenKind(store.db, MON))).toBe(true);
     expect(sessionFor(store.db, MON).exercises.map((x) => x.name)).toEqual(["Bench"]);
   });
 

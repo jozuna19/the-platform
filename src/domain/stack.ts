@@ -26,13 +26,14 @@ export interface StackStatus {
 export function stackStatus(db: Doc, health: Health, k: string): StackStatus {
   const e = stackDay(db, k);
   const floor = proteinFloor(db), p = totals(foodOn(db, k)).p;
+  const stepFloor = db.settings?.stepTarget || STEP_FLOOR; // a step goal he set replaces the default range's low end
   const raw = health?.[k]?.metrics?.steps;
   const steps = typeof raw === "number" && isFinite(raw) ? raw : null;
   const out = {
     creatine: e.creatine === true,
     electrolytes: e.electrolytes === true,
     protein: { done: p >= floor, value: p, floor },
-    steps: { done: steps !== null && steps >= STEP_FLOOR, value: steps, floor: STEP_FLOOR, ceil: STEP_CEIL },
+    steps: { done: steps !== null && steps >= stepFloor, value: steps, floor: stepFloor, ceil: Math.max(STEP_CEIL, stepFloor) },
   };
   return { ...out, count: [out.creatine, out.electrolytes, out.protein.done, out.steps.done].filter(Boolean).length };
 }

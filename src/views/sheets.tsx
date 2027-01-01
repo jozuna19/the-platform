@@ -3,11 +3,11 @@ import {
   closeSheet, connectStrava, disconnectStrava, goTab, openSheet, pullStrava, theme, toast, today, toggleTheme, useStore, viewing,
 } from "../data/app";
 import { logWeight } from "../domain/coach";
-import { addDays, dowOf, fromIso, niceDate } from "../domain/dates";
+import { addDays, dowOf, niceDate } from "../domain/dates";
 import { foodOn } from "../domain/food";
 import { MUSCLE_NAMES, musclesFor, muscleStatus, type Muscle } from "../domain/muscles";
 import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, RUN_TYPE, setDefaultShoe } from "../domain/run";
-import { addExercise, bestWeight, DAY_KINDS, isDayDone, isLiftKind, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
+import { addExercise, bestWeight, isDayDone, isLiftKind, kindInfo, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
 import { syncText } from "../data/store";
 import type { RunType } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -15,6 +15,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { Segmented, Sheet, Stat } from "../ui/kit";
 import { APP_VERSION } from "../version";
 import { FeelCheckin } from "./shared";
+import { SplitEditor } from "./splitEditor";
 
 const value = (e: Event) => (e.target as HTMLInputElement).value;
 const DEFAULT_URL = "https://the-platform-api.jozuna.workers.dev";
@@ -90,6 +91,9 @@ export function SettingsSheet() {
         </>
       )}
 
+      <p class="eyebrow">Weekly split</p>
+      <SplitEditor />
+
       <p class="eyebrow">Appearance</p>
       <Segmented label="Theme" value={mode} options={[["dark", "Obsidian dark"], ["light", "Light"]]} onChange={(v) => { if (v !== mode) toggleTheme(); }} />
 
@@ -111,14 +115,10 @@ export function CalendarSheet() {
   const [month, setMonth] = useState(selected.slice(0, 7));
   const first = month + "-01";
   const days = new Date(+month.slice(0, 4), +month.slice(5), 0).getDate();
-  const shift = (n: number) => {
-    const d = fromIso(first);
-    d.setMonth(d.getMonth() + n);
-    setMonth(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"));
-  };
+  const shift = (n: number) => setMonth(addDays(first, n < 0 ? -1 : days).slice(0, 7));
   const pick = (k: string) => { viewing.set(k); closeSheet(); };
   return (
-    <Sheet title={fromIso(first).toLocaleDateString("en-US", { month: "long", year: "numeric" })}
+    <Sheet title={niceDate(first, { month: "long", year: "numeric" })}
       actions={<><button class="iconbtn" aria-label="Previous month" onClick={() => shift(-1)}><Icon name="left" /></button><button class="iconbtn" aria-label="Next month" onClick={() => shift(1)}><Icon name="right" /></button></>}>
       <div class="cal">
         {"SMTWTFS".split("").map((d, i) => <span key={i} class="eyebrow">{d}</span>)}
@@ -251,10 +251,10 @@ export function MuscleSheet({ muscle, day }: { muscle: Muscle; day: string }) {
   const store = useStore();
   const s = muscleStatus(store.db, muscle, day);
   const session = new Set(sessionFor(store.db, day).exercises.map((x) => x.name.toLowerCase()));
-  const lifting = isLiftKind(plannedKind(store.db, day));
+  const lifting = isLiftKind(store.db, plannedKind(store.db, day));
   const add = (n: string) => {
     const kind = addExercise(store, day, n, undefined, liftingKindFor(n, musclesFor));
-    toast("Added " + n + (!lifting && kind ? " · " + DAY_KINDS[kind].name + " day" : ""));
+    toast("Added " + n + (!lifting && kind ? " · " + kindInfo(store.db, kind).name + " day" : ""));
     closeSheet();
     goTab("train");
   };
@@ -297,8 +297,9 @@ export function PlanSheet({ d }: { d?: string }) {
         const miles = parseFloat(mi);
         if (!date || isNaN(miles)) return toast("Need a date and miles");
         if (!date || isNaN(miles) || miles <= 0) return toast("Need a date and miles");
-        if (existing && d && date !== d) moveRun(store, d, date, { type, mi: miles, note: note.trim() }); // keeps the workout's steps
-        else editPlan(store, date, { type, mi: miles, note: note.trim() });
+        if (existing && d) { // keeps the workout's steps while its type and miles stay the same
+          if (!moveRun(store, d, date, { type, mi: miles, note: note.trim() })) return toast(niceDate(date) + " is race day. Pick another day.");
+        } else editPlan(store, date, { type, mi: miles, note: note.trim() });
         closeSheet();
         toast(existing ? "Plan updated" : "Run added");
       }}>
@@ -312,7 +313,7 @@ export function PlanSheet({ d }: { d?: string }) {
         <input aria-label="Note" placeholder="Note (optional)" value={note} onInput={(e) => setNote(value(e))} />
         <button class="btn full" type="submit">{existing ? "Save" : "Add run"}</button>
       </form>
-      {existing && d && <button class="btn ghost full danger" onClick={() => { editPlan(store, d, null); closeSheet(); toast("Run removed"); }}>Remove this run</button>}
+      {existing && d && <button class="btn ghost full danger" onClick={() => { editPlan(store, d, { removed: true, skipped: true }); closeSheet(); toast("Run removed"); }}>Remove this run</button>}
     </Sheet>
   );
 }

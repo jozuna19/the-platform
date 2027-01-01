@@ -3,10 +3,11 @@ import { describe, expect, test } from "vitest";
 import { createStore, type Store } from "../src/data/store";
 import { Sync } from "../src/data/sync";
 import type { Activity, Doc, RunProfile, Strava } from "../src/data/types";
+import { suggestionsFor } from "../src/domain/adapt";
 import { applyAction } from "../src/domain/coach";
 import { addDays } from "../src/domain/dates";
 import {
-  autoDowngrade, checkManualRun, curZones, distMi, fmtPace, genRunPlan, goalMi, goalRace, hms, manualPace, MARATHON_DAY, MARATHON_NAME,
+  checkManualRun, curZones, distMi, fmtPace, genRunPlan, goalMi, goalRace, hms, manualPace, MARATHON_DAY, MARATHON_NAME,
   mmss, moveRun, paceFor, paceTxt, parseHms, parseRaceTime, parseRunTime, planFor, racesAll, rebuildRunPlan, runFitness, setDefaultShoe,
   shoeMiles, shoeOf, stepTxt, upcomingRaces, vdotFrom, watchTxt,
 } from "../src/domain/run";
@@ -77,18 +78,19 @@ describe("Atlanta Marathon default", () => {
     expect(planFor(store.db, hard.d)?.type).not.toBe("easy");
   });
 
-  test("after a rebuild a red day auto-downgrades again", () => {
+  test("after a rebuild a red day is asked about again", () => {
     const store = localStore({ runProfile: profile() });
     rebuildRunPlan(store, TODAY);
     const hardDay = store.db.genPlan!.find((p) => p.type === "tempo" || p.type === "long" || p.type === "interval")!.d;
-    store.db.readyApplied = { [hardDay]: { from: { type: "tempo", mi: 5, note: "" }, ts: 1 } };
-    expect(autoDowngrade(store, hardDay)).toBe(false); // already applied once
-    rebuildRunPlan(store, hardDay);
     // a normal month, then a red night: HRV far under normal, resting HR way up, 4 h sleep
     const health = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [addDays(hardDay, -(i + 3)), { recovery: { hrv: 60 + (i % 3), rhr: 50 } }]));
     Object.assign(store.health, health, { [hardDay]: { recovery: { hrv: 20, rhr: 70, sleepHrs: 4 } } });
-    expect(autoDowngrade(store, hardDay)).toBe(true);
-    expect(planFor(store.db, hardDay)?.type).toBe("easy");
+    const red = () => suggestionsFor(store, hardDay).find((x) => x.id.startsWith("recovery:"));
+    store.update((db) => { db.readyApplied = { [hardDay]: { from: { type: "tempo", mi: 5, note: "" }, ts: 1 } }; });
+    expect(red()).toBeUndefined(); // an older build already swapped this run
+    rebuildRunPlan(store, hardDay);
+    expect(red()).toBeDefined();
+    expect(planFor(store.db, hardDay)?.type).not.toBe("easy"); // only a suggestion
   });
 });
 
@@ -266,17 +268,28 @@ describe("moving a planned run", () => {
     const store = localStore({ runProfile: profile() });
     rebuildRunPlan(store, TODAY);
     const workout = store.db.genPlan!.find((p) => p.steps?.some((s) => s.k === "rep"))!;
-    const to = "2027-02-10";
-    moveRun(store, workout.d, to);
+    const to = addDays(workout.d, 1);
+    expect(planFor(store.db, to)).toBeNull(); // a day with no run
+    expect(moveRun(store, workout.d, to)).toBe(true);
     expect(planFor(store.db, workout.d)).toBeNull();
     expect(planFor(store.db, to)).toMatchObject({ type: workout.type, mi: workout.mi, note: workout.note, steps: workout.steps });
+  });
+
+  test("onto a day with a run: the two trade places, each with its own steps", () => {
+    const store = localStore({ runProfile: profile() });
+    rebuildRunPlan(store, TODAY);
+    const workout = store.db.genPlan!.find((p) => p.steps?.some((s) => s.k === "rep"))!;
+    const there = planFor(store.db, "2027-02-10")!;
+    expect(moveRun(store, workout.d, there.d)).toBe(true);
+    expect(planFor(store.db, there.d)).toMatchObject({ type: workout.type, mi: workout.mi, steps: workout.steps });
+    expect(planFor(store.db, workout.d)).toMatchObject({ type: there.type, mi: there.mi, note: there.note, steps: there.steps ?? null });
   });
 
   test("the coach's moveTo keeps the steps too", () => {
     const store = localStore({ runProfile: profile() });
     rebuildRunPlan(store, TODAY);
     const workout = store.db.genPlan!.find((p) => p.steps?.some((s) => s.k === "rep"))!;
-    const note = applyAction(store, TODAY, { tool: "edit_plan", input: { changes: [{ date: workout.d, moveTo: "2027-02-11" }] } });
+    const note = applyAction(store, TODAY, { tool: "edit_plan", input: { changes: [{ date: workout.d, moveTo: "2027-02-11" }], apply_now: true } });
     expect(note).toContain("→");
     expect(planFor(store.db, "2027-02-11")?.steps).toEqual(workout.steps);
   });
@@ -291,7 +304,7 @@ describe("moving a planned run", () => {
 
   test("the coach rebuild reads a 4:30 marathon goal as hours", () => {
     const store = localStore({ runProfile: profile() });
-    applyAction(store, TODAY, { tool: "rebuild_plan", input: { goalTime: "4:30" } });
+    applyAction(store, TODAY, { tool: "rebuild_plan", input: { goalTime: "4:30", apply_now: true } });
     expect(store.db.runProfile!.goalSec).toBe(16200);
     expect(hms(store.db.runProfile!.goalSec!)).toBe("4:30:00");
   });

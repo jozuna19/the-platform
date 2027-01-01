@@ -1,6 +1,6 @@
 /* The conversation with Rocky: sending, applying what he asks for, and voice. Lives outside the
  * sheet so closing it mid-reply loses nothing. */
-import { refreshCoachCard, store, today, toast } from "../data/app";
+import { offerUndo, refreshCoachCard, store, today, toast } from "../data/app";
 import { chatTurn, trimChat } from "../domain/coach";
 import { atom } from "../ui/atom";
 import { dictate, Recognition, type Dictation } from "../ui/speech";
@@ -37,11 +37,12 @@ export async function send(text = draft.get(), viaVoice = false) {
   try {
     turn = await chatTurn(store, day, { voice: viaVoice });
   } catch {
-    turn = { ok: false, notes: [], felt: false, error: "network" };
+    turn = { ok: false, notes: [], felt: false, error: "network", undos: [], suggested: false };
   } finally {
     thinking.set(false); // always, or a failed call would lock the coach on "thinking"
   }
   const spoken = epoch === voiceEpoch;
+  offerUndo(turn.undos); // the changes he asked to have made right away
   if (!turn.ok) {
     push("bot", FAILED[turn.error || ""] || "Something went wrong reaching the coach. Try again.");
     if (viaVoice && spoken) speak("Sorry, I couldn't reach the server. Try again.", false);
