@@ -4,9 +4,20 @@ import { FEEL_TAGS, feelFor, logWeight, MOODS, setFeel } from "../domain/coach";
 import { GOAL_HI, GOAL_RANGE, rollingAvg, RUNGS, START_WEIGHT, weighIns } from "../domain/body";
 import { addDays, niceDate } from "../domain/dates";
 import { HARD, planFor, readiness, swapToEasy, undoSwap } from "../domain/run";
+import type { Streak, TrainingDays } from "../domain/streaks";
 import { useAtom } from "../ui/atom";
 import { Bar, Card, Skeleton } from "../ui/kit";
 import { WeightChart } from "../ui/WeightChart";
+
+/* current and best streaks: lifting, running, and either one */
+export function StreakStats({ days }: { days: TrainingDays }) {
+  const rows: [string, Streak][] = [["Lift", days.lift], ["Run", days.run], ["Either", days.either]];
+  return (
+    <div class="stats three">
+      {rows.map(([name, s]) => <div key={name} class="stat" data-streak={name.toLowerCase()}><b class="mono">{s.current}</b><span>{name}</span><small class="mono">best {s.best}</small></div>)}
+    </div>
+  );
+}
 
 export function CoachCardView() {
   const store = useStore();

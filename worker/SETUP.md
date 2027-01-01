@@ -36,6 +36,12 @@ blocks the save and sync fails until the Worker is deployed. Data stays on the p
 After both are out, a phone or tab still on an older build can't save once the weekly split or a
 lift day has been edited (it gets a 426). It catches up by itself after the app updates.
 
+**Build 63 (posting to Strava): also the Worker first.** The deploy adds the `PostLedger` Durable Object
+(migration `v3` in `wrangler.toml`); no new secret is needed. Without that binding the Worker posts nothing.
+Posting is off until John turns it on under Settings, Strava. Tokens saved before this build count as
+read-only, so the first try asks him to tap **Re-authorize Strava** and leave the upload permission ticked.
+The switch stays off until that permission is there; then he turns it on. Everything else works as before.
+
 ## 5. Smoke test
 ```bash
 TOK="<your APP_TOKEN>"

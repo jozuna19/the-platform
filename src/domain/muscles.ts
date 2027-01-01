@@ -1,6 +1,6 @@
 import type { BuiltinKind, DayKind, Doc, RunType } from "../data/types";
 import { addDays } from "./dates";
-import { allItems, chosenKind, LIBRARY, sessionFor, setsOn } from "./training";
+import { allItems, chosenKind, LIBRARY, sessionFor, workingLifts, workingSetsOn } from "./training";
 
 /* Order matters: the 3D mesh stores 1 + this index on every vertex (0 is unlabelled body). */
 export const MUSCLES = ["upperChest", "lats", "delts", "biceps", "triceps", "core", "quads", "hamstrings", "glutes", "calves"] as const;
@@ -80,7 +80,7 @@ export function recovering(db: Doc, k: string): Muscle[] {
   for (const d of [addDays(k, -1), addDays(k, -2)]) {
     const e = db.log[d];
     for (const x of e?.exercises || []) if (x.done > 0) musclesFor(x.name).primary.forEach((m) => out.add(m));
-    for (const x of db.lifts) if (x.d === d) musclesFor(x.lift).primary.forEach((m) => out.add(m));
+    for (const x of workingLifts(db)) if (x.d === d) musclesFor(x.lift).primary.forEach((m) => out.add(m));
     if (e?.done && chosenKind(db, d) === "soccer") KIND.soccer.primary.forEach((m) => out.add(m));
   }
   return MUSCLES.filter((m) => out.has(m));
@@ -88,11 +88,12 @@ export function recovering(db: Doc, k: string): Muscle[] {
 
 export function muscleStatus(db: Doc, muscle: Muscle, k: string) {
   const hits = (name: string) => musclesFor(name).primary.includes(muscle);
+  const lifts = workingLifts(db);
   let lastDay = "";
-  for (const x of db.lifts) if (x.d <= k && x.d > lastDay && hits(x.lift)) lastDay = x.d;
+  for (const x of lifts) if (x.d <= k && x.d > lastDay && hits(x.lift)) lastDay = x.d;
   const week = addDays(k, -6);
-  const sets = db.lifts.filter((x) => x.d >= week && x.d <= k && hits(x.lift)).length;
-  const today = sessionFor(db, k).exercises.filter((x) => hits(x.name)).map((x) => ({ name: x.name, done: setsOn(db, x.name, k).length, target: x.target }));
+  const sets = lifts.filter((x) => x.d >= week && x.d <= k && hits(x.lift)).length;
+  const today = sessionFor(db, k).exercises.filter((x) => hits(x.name)).map((x) => ({ name: x.name, done: workingSetsOn(db, x.name, k).length, target: x.target }));
   const all = [...new Set([...allItems(db).map((x) => x.name),...Object.values(LIBRARY).flat()])];
   return { lastDay, sets, today, library: all.filter(hits).slice(0, 6) };
 }

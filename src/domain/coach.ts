@@ -142,7 +142,7 @@ export function chatContext(store: Store, today: string) {
     exerciseBurnedToday: b.burned, eatBackOn: !!db.settings.eatBack,
     foodLoggedToday: foodOn(db, today).map((x) => x.name + (x.amt ? " " + x.amt : "") + " (" + Math.round(x.protein) + "p/" + Math.round(x.cal) + "kcal)"),
     recentWeights: w.slice(-5).map((x) => x.d + ": " + x.v + "lb"),
-    recentLifts: db.lifts.slice(-12).map((x) => x.lift + " " + x.wt + "x" + x.reps),
+    recentLifts: db.lifts.slice(-12).map((x) => x.lift + " " + x.wt + "x" + x.reps + (x.rpe ? " RPE " + x.rpe : "") + (x.warm ? " (warm-up)" : "")),
     todayWorkouts: (hd.workouts || []).map((x) => x.type + " " + x.kcal + "kcal"),
     loggingStreak: foodStreak(db, today),
     running: {

@@ -59,17 +59,25 @@ export interface Exercise {
   ts?: number;
   /* when Undo put it back after a delete, so it outlives the delete's tombstone */
   rev?: number;
+  /* the superset it is in that day: exercises with the same id belong together. null once he took it out; the later
+   * supersetTs wins when devices merge */
+  superset?: string | null;
+  supersetTs?: number;
 }
 export interface DayLog {
   kind?: DayKind | null;
   exercises?: Exercise[];
   finished?: boolean;
+  /* when he last tapped Finish; means nothing while finished is false */
+  finishedAt?: number;
   done?: boolean;
   sets?: Record<string, number>;
 }
 /* id is set on sets logged from a workout card, so undo and edits touch exactly that set and it merges as one
- * set on every device. rev: when it was last edited, or put back by Undo */
-export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string }
+ * set on every device. rev: when it was last edited, or put back by Undo. warm: a warm-up, which counts toward nothing
+ * (sets done, volume, bests, progression). rpe: how hard it was, 1 to 10 in halves. counted: on a warm-up without an
+ * id, its card counted it as a set before it was marked, so unmarking it puts the count back. */
+export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string; warm?: true; rpe?: number; counted?: true }
 export interface ManualRun { mi: number; t: string; d: string; ts?: number }
 export interface Weight { d: string; v: number }
 /* Daily Stack manual habits for one day. Each habit carries when it was last tapped, so an uncheck on one
@@ -127,6 +135,9 @@ export interface Settings {
   proteinTarget?: number | null;
   /* daily step goal, when he has set one (10,000 otherwise) */
   stepTarget?: number | null;
+  /* post finished sessions to Strava. Off unless he turned it on; ts is when he last changed it, and only sessions
+   * completed after that are posted */
+  stravaPost?: { on: boolean; ts: number };
 }
 
 export interface Doc {
@@ -182,4 +193,8 @@ export interface Activity {
   paceSec: number; hr?: number; elevFt: number; cadence?: number; workoutType?: number;
   maxHr?: number; suffer?: number;
 }
-export interface Strava { acts: Activity[]; fetchedAt: number; connected: boolean | null; athlete: { name?: string } | null }
+export interface Strava {
+  acts: Activity[]; fetchedAt: number; connected: boolean | null; athlete: { name?: string } | null;
+  /* has he let the app add activities (the activity:write scope)? */
+  canPost?: boolean;
+}

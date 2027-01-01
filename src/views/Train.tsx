@@ -1,21 +1,24 @@
 import { useRef, useState } from "preact/hooks";
-import { goTab, openSheet, showFlash, toast, today, useStore, viewing } from "../data/app";
+import { finishedWorkout, goTab, openSheet, showFlash, toast, today, useStore, viewing } from "../data/app";
 import { mondayOf, niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
 import {
-  bestWeight, DOUBLE_TAP_MS, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
+  bestWeight, DOUBLE_TAP_MS, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logLoose, logSet, warmupsOn,
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
   addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
 import { isBarbellLift, plateLoad } from "../domain/plates";
+import { liftCard } from "../domain/stravaPost";
+import { clearSuperset, trainBlocks } from "../domain/supersets";
 import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
-import { Bar, Card, Stepper } from "../ui/kit";
+import { Bar, Card, Stat, Stepper } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
-import { DeleteSet, useSetEdit } from "./loggedSet";
+import { DeleteSet, MarkFields, RpeTag, useSetEdit } from "./loggedSet";
+import { StrengthTrends } from "./strengthTrend";
 import { PlanUpdates } from "./suggestions";
 import { dayHighlight } from "./Today";
 
@@ -47,25 +50,31 @@ export function KindGrid({ day, current, onPick }: { day: string; current: strin
 /* stays put through an edit, so the row isn't rebuilt under his finger */
 const setKey = (x: Lift, i: number) => x.id || (x.ts || x.d) + x.lift + i;
 
+/* n counts within its kind: working sets 1, 2, 3 and warm-ups W1, W2 */
 function LoggedRow({ rec, n, name, unit }: { rec: Lift; n: number; name: string; unit: string }) {
-  const edit = useSetEdit(rec, "Set " + n, unit);
+  const what = (rec.warm ? "Warm-up " : "Set ") + n, edit = useSetEdit(rec, what, unit);
   return (
-    <li class="set" data-state="done" data-editing={edit.editing || undefined} {...edit.row}>
-      <span class="set-n mono">{n}</span>
+    <li class="set" data-state="done" data-warm={rec.warm || undefined} data-editing={edit.editing || undefined} {...edit.row}>
+      <span class="set-n mono" title={rec.warm ? "Warm-up" : undefined}>{rec.warm ? "W" + n : n}</span>
       <span class="set-vals mono">{edit.wt}<small>lb</small><span aria-hidden="true">×</span>{edit.reps}{unit === "sec" && <small>sec</small>}</span>
-      {edit.editing ? <>{edit.save}{edit.cancel}</> : <><Icon name="check" size={13} stroke={3} /><DeleteSet rec={rec} label={"set " + n + ", " + name} /></>}
+      {edit.editing ? <>{edit.save}{edit.cancel}{edit.marks}</> : <><RpeTag rpe={rec.rpe} />{!rec.warm && <Icon name="check" size={13} stroke={3} />}<DeleteSet rec={rec} label={what.toLowerCase() + ", " + name} /></>}
     </li>
   );
 }
 
-function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: string; selected: boolean; onSelect: () => void }) {
+/* what "undo set" did */
+const UNDONE = { removed: "Set removed", unchecked: "Last set unchecked", nothing: "Nothing to undo" };
+
+/* tag: its place in a superset, "A1" */
+function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exercise; day: string; selected: boolean; onSelect: () => void; tag?: string; canGroup: boolean }) {
   const store = useStore();
-  const [draft, setDraft] = useState<{ wt?: number; reps?: number }>({});
+  const [draft, setDraft] = useState<{ wt?: number; reps?: number; warm?: boolean; rpe?: number | null }>({});
   const [locked, setLocked] = useState(0);
   const lastTap = useRef(0);
   const db = store.db;
   const scheme = parseScheme(ex.scheme);
-  const records = loggedSets(db, day, ex);
+  const records = loggedSets(db, day, ex), warmups = warmupsOn(db, ex.name, day);
+  const warm = !!draft.warm, rpe = draft.rpe ?? null;
   const complete = ex.done >= ex.target && ex.target > 0;
   const next = prefill(db, ex, day, ex.done);
   const wt = draft.wt ?? next.wt, reps = draft.reps ?? next.reps;
@@ -79,7 +88,7 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
     const now = Date.now();
     if (now - lastTap.current < DOUBLE_TAP_MS) return; // a double tap logs one set
     lastTap.current = now;
-    const { pr, ignored } = logSet(store, day, ex.name, wt, reps, now);
+    const { pr, ignored } = logSet(store, day, ex.name, wt, reps, now, { warm, rpe });
     if (ignored) return;
     setDraft({});
     setLocked(Date.now());
@@ -94,10 +103,11 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
           <b>{ex.name}</b>
           <small class="mono">{ex.scheme}{last ? " · last " + niceDate(last.d, { month: "short", day: "numeric" }) : next.source === "estimate" ? " · est. start" : ""}{best ? " · best " + best : ""}</small>
         </button>
+        {tag && <span class="tag" title={"Superset " + tag[0]}>{tag}</span>}
         <span class="mono count">{Math.min(ex.done, ex.target)}/{ex.target}</span>
         <button class="iconbtn sm" aria-label={"Remove " + ex.name} onClick={(e) => {
           e.stopPropagation();
-          const n = records.length;
+          const n = records.length + warmups.length;
           if (!confirm(n ? "Remove " + ex.name + " and its " + n + " logged set" + (n === 1 ? "" : "s") + "?" : "Remove " + ex.name + " from this workout?")) return;
           removeExercise(store, day, ex.name);
           toast(ex.name + " removed");
@@ -108,8 +118,10 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
         ? <p class="cue muted small" data-kind="none">{cue.text}</p>
         : <p class="cue" data-kind={cue.kind}><b>{cue.text}</b>{cue.detail && <small class="mono">{cue.detail}</small>}</p>)}
 
+      {/* one list, so a row that becomes a warm-up (or stops being one) moves, still open, instead of being rebuilt */}
       <ol class="sets">
-        {Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
+        {[...warmups.map((rec, i) => <LoggedRow key={rec.id || "w" + setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />),
+        ...Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
           const done = i < ex.done, rec = records[i], plan = prefill(db, ex, day, i);
           if (done && rec) return <LoggedRow key={setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />;
           return (
@@ -119,7 +131,7 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
               {done && <Icon name="check" size={13} stroke={3} />}
             </li>
           );
-        })}
+        })]}
       </ol>
 
       {!complete && (
@@ -127,13 +139,15 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
           <Stepper label="weight" unit="lb" value={wt} step={wt && wt < 50 ? 2.5 : 5} onChange={(v) => setDraft((d) => ({ ...d, wt: v }))} />
           <Stepper label={unit} value={reps} step={scheme.timed ? 5 : 1} onChange={(v) => setDraft((d) => ({ ...d, reps: v }))} />
           {isBarbellLift(ex.name, ex.scheme) && <PlateLine wt={wt} />}
-          <button class="btn log-set" onClick={log}><Icon name="check" size={18} stroke={2.6} />LOG SET</button>
+          <MarkFields label="Next set" warm={warm} rpe={rpe} onChange={(m) => setDraft((d) => ({ ...d, ...m }))} />
+          <button class="btn log-set" onClick={log}><Icon name="check" size={18} stroke={2.6} />{warm ? "LOG WARM-UP" : "LOG SET"}</button>
         </div>
       )}
 
       <footer>
-        {ex.done > 0 && <button class="link" onClick={() => { undoSet(store, day, ex.name); toast("Set removed"); }}><Icon name="undo" size={13} /> undo set</button>}
+        {(ex.done > 0 || warmups.length > 0) && <button class="link" onClick={() => toast(UNDONE[undoSet(store, day, ex.name) || "nothing"])}><Icon name="undo" size={13} /> undo set</button>}
         {complete && <button class="link" onClick={() => addExtraSet()}><Icon name="plus" size={13} /> add set</button>}
+        {canGroup && <button class="link" aria-label={"Superset " + ex.name} onClick={() => openSheet("superset", { day, name: ex.name })}>superset</button>}
         {selected && <span class="muted small">{musclesFor(ex.name).primary.map((m) => MUSCLE_NAMES[m]).join(" · ")}</span>}
       </footer>
     </article>
@@ -182,6 +196,27 @@ export function PriorityVolume({ day }: { day: string }) {
   );
 }
 
+const POST_STATE = { posted: "On Strava", ready: "Ready to post", held: "Posts in about 10 min" };
+/* what a finished workout came to, as it is on Strava or about to be: the same numbers as the post's description */
+function WorkoutSummary({ day, now }: { day: string; now: string }) {
+  const store = useStore();
+  const card = liftCard(store.db, store.strava, day, now, Date.now());
+  if (!card) return null;
+  const { state, summary: s } = card;
+  return (
+    <Card title="Workout summary" class="summary" right={<span class="tag">{POST_STATE[state]}</span>}>
+      <b>{s.name}</b>
+      <div class="stats three">
+        <Stat v={s.exercises} l={s.exercises === 1 ? "exercise" : "exercises"} />
+        <Stat v={s.sets} l={s.sets === 1 ? "set" : "sets"} />
+        <Stat v={s.volume ? s.volume.toLocaleString("en-US") : "—"} l="lb total" />
+      </div>
+      <ul class="kv">{s.lines.map((x) => <li key={x}>{x}</li>)}</ul>
+      <p class="muted small">Warm-ups aren't counted.{state === "held" ? " Reopen the workout to cancel the post." : state === "posted" ? " Changes you make now stay in the app." : ""}</p>
+    </Card>
+  );
+}
+
 function Suggestions({ day }: { day: string }) {
   const store = useStore();
   const [open, setOpen] = useState(false);
@@ -211,47 +246,51 @@ function Suggestions({ day }: { day: string }) {
 function HistoryRow({ rec, pr }: { rec: Lift; pr: boolean }) {
   const edit = useSetEdit(rec, rec.lift);
   return (
-    <tr data-editing={edit.editing || undefined} {...edit.row}>
-      <td>{rec.lift}{pr && <span class="pr">PR</span>}</td>
-      <td>{edit.wt}</td><td>{edit.reps}</td>
-      <td class="mono">{edit.editing ? edit.save : rec.d.slice(5)}</td>
-      <td>{edit.editing ? edit.cancel : <DeleteSet rec={rec} label={"set, " + rec.lift + " " + rec.wt + " × " + rec.reps} />}</td>
-    </tr>
+    <tbody data-editing={edit.editing || undefined} {...edit.row}>
+      <tr>
+        <td>{rec.lift}{pr && <span class="pr">PR</span>}{(rec.warm || rec.rpe) && <small class="set-note">{[rec.warm ? "Warm-up" : "", rec.rpe ? "RPE " + rec.rpe : ""].filter(Boolean).join(" · ")}</small>}</td>
+        <td>{edit.wt}</td><td>{edit.reps}</td>
+        <td class="mono">{edit.editing ? edit.save : rec.d.slice(5)}</td>
+        <td>{edit.editing ? edit.cancel : <DeleteSet rec={rec} label={"set, " + rec.lift + " " + rec.wt + " × " + rec.reps} />}</td>
+      </tr>
+      {edit.marks && <tr class="marks-row"><td colSpan={5}>{edit.marks}</td></tr>}
+    </tbody>
   );
 }
 
-function History({ day }: { day: string }) {
+function History({ day, focus }: { day: string; focus?: string }) {
   const store = useStore();
-  const [f, setF] = useState({ lift: "", wt: "", reps: "" });
+  const blank = { lift: "", wt: "", reps: "", warm: false, rpe: null as number | null };
+  const [f, setF] = useState(blank);
   const lifts = store.db.lifts;
   const rows = lifts.slice().reverse().slice(0, 8);
-  const set = (key: keyof typeof f) => (e: Event) => setF({ ...f, [key]: (e.target as HTMLInputElement).value });
+  const set = (key: "lift" | "wt" | "reps") => (e: Event) => setF({ ...f, [key]: (e.target as HTMLInputElement).value });
   return (
     <Card title="Strength log">
-      <form class="row gap" onSubmit={(e) => {
+      <StrengthTrends focus={focus} />
+      <form onSubmit={(e) => {
         e.preventDefault();
         const lift = f.lift.trim(), wt = parseFloat(f.wt), reps = parseInt(f.reps, 10);
         if (!lift || isNaN(wt) || isNaN(reps)) return;
-        const best = bestWeight(store.db, lift);
-        store.db.lifts.push({ lift, wt, reps, d: day, ts: store.stamp() });
-        store.save();
-        setF({ lift: "", wt: "", reps: "" });
-        if (best !== null && wt > best) showFlash("PR · " + lift + " " + wt + " lb");
+        const { pr } = logLoose(store, day, lift, wt, reps, { warm: f.warm, rpe: f.rpe });
+        setF(blank);
+        if (pr) showFlash("PR · " + lift + " " + wt + " lb");
       }}>
-        <input class="grow2" placeholder="Lift" aria-label="Lift name" value={f.lift} onInput={set("lift")} />
-        <input type="number" step="2.5" inputMode="decimal" placeholder="lb" aria-label="Weight" value={f.wt} onInput={set("wt")} />
-        <input type="number" inputMode="numeric" placeholder="reps" aria-label="Reps" value={f.reps} onInput={set("reps")} />
-        <button class="btn" type="submit" aria-label="Save lift"><Icon name="plus" size={16} /></button>
+        <div class="row gap">
+          <input class="grow2" placeholder="Lift" aria-label="Lift name" value={f.lift} onInput={set("lift")} />
+          <input type="number" step="2.5" inputMode="decimal" placeholder="lb" aria-label="Weight" value={f.wt} onInput={set("wt")} />
+          <input type="number" inputMode="numeric" placeholder="reps" aria-label="Reps" value={f.reps} onInput={set("reps")} />
+          <button class="btn" type="submit" aria-label="Save lift"><Icon name="plus" size={16} /></button>
+        </div>
+        {f.lift.trim() && <MarkFields label="This set" warm={f.warm} rpe={f.rpe} onChange={(m) => setF({ ...f, ...m })} />}
       </form>
       {rows.length ? (
         <table>
           <thead><tr><th>Lift</th><th>Wt</th><th>Reps</th><th>Date</th><th /></tr></thead>
-          <tbody>
-            {rows.map((x, i) => {
-              const pr = lifts.length > 1 && x.wt > 0 && lifts.every((y) => liftKey(y.lift) !== liftKey(x.lift) || x.wt >= y.wt);
-              return <HistoryRow key={setKey(x, i)} rec={x} pr={pr} />;
-            })}
-          </tbody>
+          {rows.map((x, i) => {
+            const pr = lifts.length > 1 && !x.warm && x.wt > 0 && lifts.every((y) => y.warm || liftKey(y.lift) !== liftKey(x.lift) || x.wt >= y.wt);
+            return <HistoryRow key={setKey(x, i)} rec={x} pr={pr} />;
+          })}
         </table>
       ) : <p class="empty">Nothing logged yet. Meet bests: 485 squat · 309 bench · 562 deadlift.</p>}
     </Card>
@@ -313,23 +352,37 @@ export function Train() {
                 {last && <> <button class="link" onClick={() => { const n = repeatLast(store, day); toast(n ? "Added " + n + " from last time" : "Nothing to copy"); }}>Repeat {niceDate(last.d, { month: "short", day: "numeric" })} instead</button></>}
               </p>
             )}
-            {session.exercises.map((ex) => (
-              <ExerciseCard key={day + ex.name} ex={ex} day={day} selected={selected?.name === ex.name} onSelect={() => setPicked(ex.name)} />
-            ))}
+            {trainBlocks(session.exercises).map(({ label, exercises }) => {
+              const cards = exercises.map((ex, i) => (
+                <ExerciseCard key={day + ex.name} ex={ex} day={day} selected={selected?.name === ex.name} onSelect={() => setPicked(ex.name)} tag={label && label + (i + 1)} canGroup={session.exercises.length > 1} />
+              ));
+              if (!label) return cards;
+              return (
+                <section key={day + "superset" + exercises[0].superset} class="superset" aria-label={"Superset " + label + ": " + exercises.map((x) => x.name).join(", ")}>
+                  <header class="row between"><span class="eyebrow">Superset {label}</span><button class="link" onClick={() => { clearSuperset(store, day, exercises[0].name); toast("Superset ungrouped"); }}>ungroup</button></header>
+                  {cards}
+                </section>
+              );
+            })}
             {!session.exercises.length && <Card title="Empty session"><p class="muted small">No exercises yet.</p>{last && <button class="btn ghost full" onClick={() => repeatLast(store, day)}>Repeat last {info.name} · {niceDate(last.d)}</button>}</Card>}
             <div class="row gap wrap">
               <button class="btn ghost" onClick={() => openSheet("picker", { day })}><Icon name="plus" size={16} />Add exercise</button>
               <Suggestions day={day} />
             </div>
             {session.exercises.length > 0 && (
-              <button class={"btn full " + (session.finished ? "done" : "")} onClick={() => { toggleFinished(store, day); toast(session.finished ? "Reopened" : "Workout logged"); }}>
+              <button class={"btn full " + (session.finished ? "done" : "")} onClick={() => {
+                toggleFinished(store, day);
+                toast(session.finished ? "Reopened" : "Workout logged");
+                if (!session.finished) finishedWorkout();
+              }}>
                 {session.finished ? "Workout finished · reopen" : "Finish workout"}
               </button>
             )}
+            <WorkoutSummary day={day} now={now} />
           </>
         )}
         <PriorityVolume day={day} />
-        <History day={day} />
+        <History day={day} focus={selected?.name} />
       </div>
     </div>
   );

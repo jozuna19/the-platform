@@ -148,6 +148,19 @@ var ATOMIC=/^(runProfile|(runPlan|feel|coachToday|readyApplied)\.[^.]+)$/;
 /* records Undo can put back after a delete (see restore) */
 var RESTORABLE=/^(lifts|log\.[^.]+\.exercises)\.\*$/;
 
+/* What a logged set can carry besides its weight and reps: warm (a warm-up, true or absent), rpe (1 to 10 in halves, or
+ * absent) and counted (on a warm-up without an id: its card counted it before it was marked, so unmarking it gives the
+ * count back). They aren't part of any key, so changing one never needs a tombstone. */
+var SET_MARKS=["warm","rpe","counted"];
+/* An exercise's superset is a group id, with the time it was set. Taking it out of a group leaves null and the time. */
+var EXERCISE=/^log\.[^.]+\.exercises\.\*$/;
+function copyFields(from,to,keys){ keys.forEach(function(k){ if(own(from,k)) to[k]=from[k]; else delete to[k]; }); }
+function laterSuperset(a,b){
+  var ta=num(a.supersetTs)||0, tb=num(b.supersetTs)||0;
+  if(ta!==tb) return ta>tb?a:b;
+  return json(a.superset)>=json(b.superset)?a:b;
+}
+
 /* a value that carries no information, such as a default filled in while drawing a screen */
 function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x)&&!x.length); }
 
@@ -226,8 +239,9 @@ function cleanPrograms(d){
   d.programs=p;
 }
 /* Records where one whole copy wins, by edit time: a split day, a lift program, a day's lift adjustment, a
- * suggestion card, and the answer John gave to one (resolved). */
-var STAMPED=/^(split|programs|liftPlan|suggestions|resolved)\.[^.]+$/;
+ * suggestion card, the answer John gave to one (resolved), and the Strava posting switch: once it is off on one
+ * device, an older "on" from another can't turn it back on. */
+var STAMPED=/^((split|programs|liftPlan|suggestions|resolved)\.[^.]+|settings\.stravaPost)$/;
 /* Run edits are the same once one of the two copies has a time. Older builds wrote them without one. */
 var RUN_EDIT=/^runPlan\.[^.]+$/;
 function dated(x){ return isObj(x)&&num(x.ts)>0; }
@@ -285,6 +299,7 @@ function num(x){
 function str(x){ return typeof x==="string"; }
 /* numeric fields that are present but unreadable become 0, so arithmetic on them can never give NaN */
 function fixNumbers(x,keys){ keys.forEach(function(k){ if(k in x&&x[k]!==undefined&&(typeof x[k]!=="number"||!isFinite(x[k]))){ var n=num(x[k]); x[k]=n===null?0:n; } }); return x; }
+function isRpe(x){ return typeof x==="number"&&x>=1&&x<=10&&Number.isInteger(x*2); }
 function isFood(x){ return isObj(x)&&str(x.name); }
 function fixFood(x){
   if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the entry keeps its legacy key
@@ -297,6 +312,9 @@ var RECORD={
   lifts:function(x){
     if(!isObj(x)||!str(x.lift)||!str(x.d)) return null;
     if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the set keeps its legacy key
+    if("warm" in x&&x.warm!==true) delete x.warm;
+    if("rpe" in x&&!isRpe(x.rpe)) delete x.rpe;
+    if("counted" in x&&!(x.counted===true&&x.warm===true)) delete x.counted;
     return fixNumbers(x,["wt","reps"]);
   },
   runs:function(x){
@@ -349,6 +367,16 @@ function mergeStackDay(base,mine,theirs,path,ctx){
   if(ts) out.ts=ts;
   return out;
 }
+function cleanExercise(x){
+  if("superset" in x&&x.superset!==null&&!(str(x.superset)&&x.superset)) delete x.superset;
+  if("supersetTs" in x&&num(x.supersetTs)===null) delete x.supersetTs;
+  return fixNumbers(x,["target","done"]);
+}
+/* settings.stravaPost = {on, ts}: anything unreadable is off */
+function cleanStravaPost(s){
+  var p=s.stravaPost;
+  if("stravaPost" in s&&(!isObj(p)||typeof p.on!=="boolean"||typeof p.ts!=="number"||!isFinite(p.ts))) delete s.stravaPost;
+}
 function cleanList(list,fix){ return list.map(function(x){ return fix(x); }).filter(function(x){ return x!==null; }); }
 function cleanMap(o,ok){ Object.keys(o).forEach(function(k){ if(!ok(o[k])) delete o[k]; }); }
 function orNull(x){ return x===null||isObj(x); }
@@ -371,7 +399,7 @@ function normalize(d){
     if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&(own(KINDS,e.kind)||own(d.programs,e.kind)))) delete e.kind; // neither built in nor a lift day of his: can't be drawn
     if("exercises" in e&&e.exercises!==undefined){
       if(!Array.isArray(e.exercises)) delete e.exercises;
-      else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(function(x){ return fixNumbers(x,["target","done"]); });
+      else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(cleanExercise);
     }
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
@@ -388,6 +416,7 @@ function normalize(d){
   if(!isObj(d.meta.deleted)) d.meta.deleted={};
   cleanMap(d.meta.deleted,function(v){ return typeof v==="number"&&isFinite(v); });
   if(!isObj(d.settings)) d.settings={eatBack:false};
+  cleanStravaPost(d.settings);
   d.runProfile=isObj(d.runProfile)?d.runProfile:null;
   d.genPlan=Array.isArray(d.genPlan)?d.genPlan.filter(function(p){ return isObj(p)&&str(p.d); }):null;
   if(d.genPlan&&!d.genPlan.length) d.genPlan=null;
@@ -433,6 +462,16 @@ function forget(db,path,list,i){
   db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
 }
 
+/* Call when a set without an id is deleted and a checkmark went with it, then or when it was marked as a warm-up. Its
+ * tombstone can't tell, and countSets has to know. Kept with the tombstones, so it reaches every device as they do. */
+var TOOK="count|";
+function tookOff(db,x){
+  var o=hasId(x)?null:setOrigin(x.d,x.lift,x.ts);
+  if(!o) return;
+  db.meta.deleted=db.meta.deleted||{};
+  db.meta.deleted[TOOK+o]=stamp(db);
+}
+
 /* Undoes a forget: puts `record` back at place i. Its tombstones are cleared here, but the cloud or another
  * device may already hold them, and tombstones merge as a union. So the record also gets a rev later than any of
  * them and wins over its own delete everywhere. False when the record is already back (nothing is added). */
@@ -442,6 +481,7 @@ function restore(db,path,list,i,record){
   if(twins&&(hasId(x)||key===exerciseKey)) return false; // these are one record per key
   var deleted=db.meta.deleted=db.meta.deleted||{}, marks=[path+"|"+k+"#"+twins], old=legacyKeyOf(path);
   if(old&&hasId(x)) marks.push(path+"|"+old(x)+"#"+list.filter(function(y){ return old(y)===old(x); }).length);
+  if(path==="lifts"&&!hasId(x)) marks.push(TOOK+setOrigin(x.d,x.lift,x.ts));
   x.rev=stamp(db);
   marks.forEach(function(m){ x.rev=Math.max(x.rev,(deleted[m]||0)+1); delete deleted[m]; });
   list.splice(at,0,x);
@@ -460,6 +500,10 @@ function merge(base,mine,theirs,path,ctx){
     var both=mergeObject(base,mine,theirs,path,ctx);
     // a set or exercise put back after a delete keeps the later time, or the old tombstone would drop it again
     if(RESTORABLE.test(path)) ["ts","rev"].forEach(function(k){ if(num(mine[k])&&num(theirs[k])) both[k]=Math.max(num(mine[k]),num(theirs[k])); });
+    // a set without an id merges field by field, which can't tell a mark he took off from one never seen: the later
+    // edit has the say, as it does for a set with an id
+    if(path==="lifts.*") copyFields(mergeById(isObj(base)?base:undefined,mine,theirs),both,SET_MARKS);
+    if(EXERCISE.test(path)) copyFields(laterSuperset(mine,theirs),both,["superset","supersetTs"]);
     return both;
   }
   if(same(mine,theirs)) return mine;
@@ -506,11 +550,49 @@ function tombstones(a,b){
   return out;
 }
 
-/* sets logged from a workout card, per day and exercise */
-function cardSets(d){
-  var n=Object.create(null);
-  d.lifts.forEach(function(x){ if(hasId(x)){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
-  return n;
+/* one name for an exercise that is logged under several */
+var ALIASES={"squat":"back squat","planks":"plank","leg extensions":"leg extension","bench press":"bench","barbell bench press":"bench"};
+function liftName(name){ var n=name.trim().toLowerCase(); return own(ALIASES,n)?ALIASES[n]:n; }
+/* every set of a document with its merge key, by day */
+function setsByDay(d){
+  var out=Object.create(null);
+  keyed(d.lifts,liftKey).forEach(function(e){ (out[e.x.d]=out[e.x.d]||[]).push(e); });
+  return out;
+}
+/* the sets of a day that belong to the card `name`: the card with the set's own name, else one with the same liftName */
+function setsOfCard(sets,cards,name){
+  return (sets||[]).filter(function(e){
+    var n=e.x.lift.toLowerCase(), named=function(z){ return exerciseKey(z)===n; };
+    var card=cards.filter(named)[0]||cards.filter(function(z){ return liftName(z.name)===liftName(n); })[0];
+    return !!card&&exerciseKey(card)===name;
+  });
+}
+/* Editing the weight or reps of a set without an id changes its key, but not the time it was logged, so that time tells
+ * whether another copy knows the set. null when it has none. */
+function setOrigin(d,lift,ts){ return num(ts)?json([d,lift.toLowerCase(),num(ts)]):null; }
+/* the sets without an id a document has, or had before an edit or a delete (their tombstones) */
+function setOrigins(d){
+  var out=Object.create(null), add=function(o){ if(o) out[o]=true; };
+  d.lifts.forEach(function(x){ if(!hasId(x)) add(setOrigin(x.d,x.lift,x.ts)); });
+  Object.keys(d.meta.deleted).forEach(function(t){
+    if(t.slice(0,7)!=="lifts|[") return;
+    var k;
+    try{ k=JSON.parse(t.slice(6,t.lastIndexOf("#"))); }catch(e){ return; }
+    if(str(k[0])&&str(k[1])) add(setOrigin(k[0],k[1],k[4]));
+  });
+  return out;
+}
+/* the deleted sets of a document that took a checkmark with them (see tookOff), by day. One that is back isn't deleted. */
+function goneByDay(d){
+  var out=Object.create(null), here=Object.create(null);
+  d.lifts.forEach(function(x){ if(!hasId(x)) here[setOrigin(x.d,x.lift,x.ts)]=true; });
+  Object.keys(d.meta.deleted).forEach(function(t){
+    if(t.slice(0,TOOK.length)!==TOOK) return;
+    var o=t.slice(TOOK.length), k;
+    try{ k=JSON.parse(o); }catch(e){ return; }
+    if(Array.isArray(k)&&str(k[0])&&str(k[1])&&!here[o]) (out[k[0]]=out[k[0]]||[]).push({origin:o,x:{lift:k[1]}});
+  });
+  return out;
 }
 /* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
  * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
@@ -532,8 +614,8 @@ function keepCards(doc,mine,theirs,ctx){
     });
     if(card) card=clone(card);
     else{
-      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
-      card={name:x.lift,target:n,done:n};
+      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.warm!==true&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
+      card={name:x.lift,target:Math.max(1,n),done:n};
     }
     card.rev=at+1;
     day.exercises=(day.exercises||[]).slice();
@@ -542,26 +624,68 @@ function keepCards(doc,mine,theirs,ctx){
 }
 /* An exercise's done count is its card's sets plus, on older days, checkmarks with no set behind them. Merged as
  * a plain number it drifts from the sets: two devices that each delete (or log) a set both say "one less".
- * So only the checkmark part merges as a number, and the sets that survived the merge are counted. */
+ * So only the checkmark part merges as a number, and the sets that survived the merge are counted.
+ * A set with an id is its card's. One without an id is when a copy shows it was counted there: it is a warm-up marked
+ * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set no other
+ * copy knows of, edited since or not, is just a new one from the Strength log, which no card counts. Marking one of those
+ * as a warm-up took a checkmark off, so each of them takes one here, while there are any. So does each one that was
+ * deleted with a checkmark before another copy knew of it. A backup's count wins over deletes made since.
+ * "Undo set" on a set without an id clears its checkmark and leaves the set, so the checkmark part can be below zero, but
+ * never by more than the sets without an id that are left: a set with an id always counts. */
 function countSets(doc,base,mine,theirs,ctx){
-  var now=cardSets(doc), sides=[base,mine,theirs].map(function(d){ return d?{log:d.log,sets:cardSets(d)}:null; });
+  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d),origins:setOrigins(d),gone:ctx.restoring?Object.create(null):goneByDay(d)}; });
   Object.keys(doc.log).forEach(function(day){
-    ((doc.log[day]||{}).exercises||[]).forEach(function(x){
-      var name=exerciseKey(x), k=day+"|"+name;
-      var ticks=sides.map(function(s){
-        var e=s&&own(s.log,day)?s.log[day]:null;
+    var cards=(doc.log[day]||{}).exercises||[];
+    cards.forEach(function(x){
+      var name=exerciseKey(x), copies=Object.create(null), counted=Object.create(null), fresh=Object.create(null);
+      var isCounted=function(e){ return e.x.warm!==true&&(hasId(e.x)||counted[e.k]===true); };
+      var tookOne=function(e){ return e.x.warm===true&&e.x.counted===true&&fresh[e.k]===true; };
+      var held=sides.map(function(s){
+        var e=own(s.doc.log,day)?s.doc.log[day]:null;
         var y=((e&&e.exercises)||[]).filter(function(z){ return exerciseKey(z)===name; })[0];
-        return y?(num(y.done)||0)-(s.sets[k]||0):undefined;
+        var sets=setsOfCard(s.sets[day],cards,name);
+        sets.forEach(function(z){ copies[z.k]=(copies[z.k]||0)+1; });
+        var gone=!y?0:setsOfCard(s.gone[day],cards,name).filter(function(z){
+          return !sides.some(function(o){ return o!==s&&o.origins[z.origin]===true; });
+        }).length;
+        return {from:s.doc,origins:s.origins,card:!!y,done:y?num(y.done)||0:0,sets:sets,gone:gone};
       });
-      var done=Math.max(0,(merge(ticks[0],ticks[1],ticks[2],"done",ctx)||0)+(now[k]||0));
+      held.forEach(function(h){
+        if(!h.card) return;
+        var all=h.sets.filter(function(e){ return e.x.warm!==true; }).length<=h.done;
+        h.sets.forEach(function(e){
+          if(hasId(e.x)) return;
+          var origin=setOrigin(e.x.d,e.x.lift,e.x.ts), isNew=copies[e.k]===1&&(origin
+            ?!held.some(function(o){ return o!==h&&o.origins[origin]===true; })
+            :!num(e.x.rev)&&ctx.deleted["lifts|"+e.k]===undefined); // no time to know it by
+          if(isNew) fresh[e.k]=true;
+          else if(e.x.warm===true?e.x.counted===true:all) counted[e.k]=true;
+        });
+      });
+      var ticks=function(d){
+        var h=held.filter(function(z){ return z.from===d; })[0];
+        return h&&h.card?h.done-h.sets.filter(isCounted).length+h.sets.filter(tookOne).length+h.gone:undefined;
+      };
+      var tb=ticks(base), tm=ticks(mine), tt=ticks(theirs), t;
+      // below zero: checkmarks he took back while their sets stayed, on the device that took back the most
+      var below=held.reduce(function(n,h){ return h.card&&h.from!==base?Math.min(n,h.done-h.sets.filter(isCounted).length):n; },0);
+      // without a base, 0 isn't "nothing known" next to that
+      if(tb===undefined&&tm!==undefined&&tt!==undefined&&below<0) t=ctx.preferMine?tm:tt;
+      else t=merge(tb,tm,tt,"done",ctx)||0;
+      var left=setsOfCard(now[day],cards,name), counts=left.filter(isCounted);
+      var gone=held.reduce(function(n,h){ return h.from===base?n:n+h.gone; },0);
+      t=Math.max(below,t-left.filter(tookOne).length-gone);
+      // only a set without an id can be there unchecked: once it is deleted or a warm-up, it takes nothing off the others
+      t=Math.max(t,-counts.filter(function(e){ return !hasId(e.x); }).length);
+      var done=Math.max(0,t+counts.length);
       if(done!==(num(x.done)||0)) x.done=done;
     });
   });
 }
 
-function mergeDocs(base,mine,theirs,preferMine){
+function mergeDocs(base,mine,theirs,preferMine,restoring){
   var deleted=tombstones(mine.meta.deleted,theirs.meta.deleted);
-  var ctx={preferMine:preferMine,deleted:deleted};
+  var ctx={preferMine:preferMine,deleted:deleted,restoring:restoring===true};
   var doc=clone(merge(base||undefined,mine,theirs,"",ctx)); // a copy: countSets must not change its inputs
   keepCards(doc,mine,theirs,ctx);
   countSets(doc,base,mine,theirs,ctx);
@@ -648,11 +772,22 @@ function importBackup(current,file){
       if(hasId(x)&&now!==undefined&&!same(x,now)) x.rev=Math.max(at,editedAt(now)+1);
     });
   }
+  /* A set without an id merges field by field, except its marks, which go by edit time: where they differ, the file's
+   * copy is stamped as the newest edit. Its card's count follows in countSets. */
+  function fileMarksWin(){
+    var cur=index(keyed(mine.lifts,liftKey));
+    keyed(theirs.lifts,liftKey).forEach(function(e){
+      var x=e.x, now=cur[e.k];
+      if(hasId(x)||now===undefined||SET_MARKS.every(function(m){ return x[m]===now[m]; })) return;
+      x.rev=Math.max(at,editedAt(now)+1);
+    });
+  }
   Object.keys(LISTS).forEach(function(path){ revive(path,theirs[path]); });
   fileWins(mine.lifts,theirs.lifts,liftKey);
+  fileMarksWin();
   Object.keys(theirs.food).forEach(function(day){ revive("food."+day,theirs.food[day]); fileWins(mine.food[day],theirs.food[day],foodKey); });
   Object.keys(theirs.log).forEach(function(day){ revive("log."+day+".exercises",theirs.log[day]&&theirs.log[day].exercises); });
-  var doc=clone(mergeDocs(null,mine,theirs,false));
+  var doc=clone(mergeDocs(null,mine,theirs,false,true));
   doc.meta.updated=at;
   return doc;
 }
@@ -680,7 +815,7 @@ function isBackup(x){
 /* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
 function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
 
-var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,liftName:liftName,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,tookOff:tookOff,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

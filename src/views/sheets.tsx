@@ -7,14 +7,18 @@ import { addDays, dowOf, niceDate } from "../domain/dates";
 import { foodOn } from "../domain/food";
 import { MUSCLE_NAMES, musclesFor, muscleStatus, type Muscle } from "../domain/muscles";
 import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, RUN_TYPE, setDefaultShoe } from "../domain/run";
+import { postingOn } from "../domain/stravaPost";
+import { trainingDays } from "../domain/streaks";
+import { supersetOf, toggleSuperset } from "../domain/supersets";
 import { addExercise, bestWeight, isDayDone, isLiftKind, kindInfo, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
 import { syncText } from "../data/store";
+import { canPostToStrava, setStravaPosting } from "../data/stravaPoster";
 import type { RunType } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon, type IconName } from "../ui/icons";
 import { Segmented, Sheet, Stat } from "../ui/kit";
 import { APP_VERSION } from "../version";
-import { FeelCheckin } from "./shared";
+import { FeelCheckin, StreakStats } from "./shared";
 import { SplitEditor } from "./splitEditor";
 
 const value = (e: Event) => (e.target as HTMLInputElement).value;
@@ -27,6 +31,12 @@ export function SettingsSheet() {
   const [tok, setTok] = useState(store.cfg.tok || "");
   const [testing, setTesting] = useState<string | null>(null);
   const { connected: strava, athlete } = store.strava;
+  const [needsAuth, setNeedsAuth] = useState(false); // he tried to turn posting on without the permission
+  const setPosting = (e: Event) => {
+    const box = e.target as HTMLInputElement;
+    setNeedsAuth(!setStravaPosting(store, box.checked));
+    box.checked = postingOn(store.db); // a refused tap has already ticked the box
+  };
   // the store's live status, so this never says "in sync" after a failed sync
   const status = testing ?? (store.connected() ? syncText(store.status, store.syncError) : "Not connected yet.");
 
@@ -88,6 +98,14 @@ export function SettingsSheet() {
           <p class="muted small">{strava ? "Connected" + (athlete?.name ? " as " + athlete.name : "") + " · " + store.strava.acts.length + " activities." : strava === false ? "Not connected. The plan won't auto-check until you connect." : "Checking…"}</p>
           {strava ? <button class="btn ghost full" onClick={() => void disconnectStrava()}>Disconnect Strava</button>
             : <button class="btn full strava" onClick={() => void connectStrava()}>Connect Strava</button>}
+          <label class="check"><input type="checkbox" checked={postingOn(store.db)} onChange={setPosting} />Post finished workouts to Strava</label>
+          <p class="muted small">Posts each lift workout about 10 minutes after you finish it, and planned runs you log by hand, with a short summary. Workouts already on Strava are left alone.</p>
+          {needsAuth && !canPostToStrava(store) && (
+            <>
+              <p class="warn small" role="alert">Strava hasn't given permission to post, so this stays off. Re-authorize, leave the upload box ticked, then turn it on.</p>
+              <button class="btn full strava" onClick={() => void connectStrava(true)}>Re-authorize Strava</button>
+            </>
+          )}
         </>
       )}
 
@@ -109,17 +127,72 @@ export function SettingsSheet() {
   );
 }
 
-export function CalendarSheet() {
-  const store = useStore();
-  const selected = useAtom(viewing), now = useAtom(today);
-  const [month, setMonth] = useState(selected.slice(0, 7));
+/* the month a calendar shows, and the buttons that change it */
+function useMonth(from: string) {
+  const [month, setMonth] = useState(from.slice(0, 7));
   const first = month + "-01";
   const days = new Date(+month.slice(0, 4), +month.slice(5), 0).getDate();
   const shift = (n: number) => setMonth(addDays(first, n < 0 ? -1 : days).slice(0, 7));
+  return {
+    first, days, title: niceDate(first, { month: "long", year: "numeric" }),
+    buttons: <><button class="iconbtn" aria-label="Previous month" onClick={() => shift(-1)}><Icon name="left" /></button><button class="iconbtn" aria-label="Next month" onClick={() => shift(1)}><Icon name="right" /></button></>,
+  };
+}
+
+/* The days he lifted and the days he ran, a month at a time, with the streaks. A tap opens that day. */
+export function StreakSheet() {
+  const store = useStore();
+  const selected = useAtom(viewing), now = useAtom(today);
+  const { first, days, title, buttons } = useMonth(now);
+  const t = trainingDays(store.db, store.strava, store.health, now);
+  return (
+    <Sheet title="Streaks" sub="Days in a row">
+      <StreakStats days={t} />
+      <div class="row between"><h4>{title}</h4><div class="row gap">{buttons}</div></div>
+      <div class="cal streakcal">
+        {"SMTWTFS".split("").map((d, i) => <span key={i} class="eyebrow">{d}</span>)}
+        {Array.from({ length: dowOf(first) }, (_, i) => <i key={"e" + i} />)}
+        {Array.from({ length: days }, (_, i) => {
+          const k = addDays(first, i), lift = t.lifts.has(k), run = t.runs.has(k);
+          return (
+            <button key={k} class="mono" aria-current={k === now ? "date" : undefined} aria-pressed={k === selected} data-trained={lift || run || undefined}
+              aria-label={niceDate(k) + (lift ? ", lifted" : "") + (run ? ", ran" : "")} onClick={() => { viewing.set(k); closeSheet(); }}>
+              {i + 1}<span class="dots">{lift && <b class="lift" />}{run && <b class="run" />}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p class="legend"><span><i class="liftkey" />Lifted</span><span><i class="cyan" />Ran</span></p>
+      <p class="muted small">A lift day has at least one working set. Warm-ups alone don't count. An unfinished today doesn't break a streak.</p>
+    </Sheet>
+  );
+}
+
+/* Which of the workout's other exercises are done back to back with this one. */
+export function SupersetSheet({ day, name }: { day: string; name: string }) {
+  const store = useStore();
+  const group = supersetOf(store.db, day, name);
+  return (
+    <Sheet title="Superset" sub={name}>
+      <p class="muted small">Tap the exercises you do back to back with it. Tap again to take one out.</p>
+      <div class="chips">
+        {sessionFor(store.db, day).exercises.filter((x) => x.name !== name).map((x) => {
+          const on = group.includes(x.name);
+          return <button key={x.name} class="chip" aria-pressed={on} onClick={() => toggleSuperset(store, day, name, x.name)}>{on && <Icon name="check" size={13} />}{x.name}</button>;
+        })}
+      </div>
+      <button class="btn full" onClick={closeSheet}>Done</button>
+    </Sheet>
+  );
+}
+
+export function CalendarSheet() {
+  const store = useStore();
+  const selected = useAtom(viewing), now = useAtom(today);
+  const { first, days, title, buttons } = useMonth(selected);
   const pick = (k: string) => { viewing.set(k); closeSheet(); };
   return (
-    <Sheet title={niceDate(first, { month: "long", year: "numeric" })}
-      actions={<><button class="iconbtn" aria-label="Previous month" onClick={() => shift(-1)}><Icon name="left" /></button><button class="iconbtn" aria-label="Next month" onClick={() => shift(1)}><Icon name="right" /></button></>}>
+    <Sheet title={title} actions={buttons}>
       <div class="cal">
         {"SMTWTFS".split("").map((d, i) => <span key={i} class="eyebrow">{d}</span>)}
         {Array.from({ length: dowOf(first) }, (_, i) => <i key={"e" + i} />)}
