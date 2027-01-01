@@ -182,6 +182,47 @@ describe("does his message order this change now?", () => {
     expect(may(said, tool, his)).toBe(true);
     expect(may(said, tool, other)).toBe(false);
   });
+  test.each<[string, string, any]>([
+    // read the way the app reads it: a weekday or race name with spaces, or in another case, is still that one
+    ["Move my quality run to Thursday now", "edit_split", { changes: [...TO_THU.changes, { weekday: " sat", run: "none" }] }],
+    ["Move my quality run to Thursday now", "edit_split", { changes: [...TO_THU.changes, { weekday: "Blursday", run: "none" }] }],
+    ["Add a 10K race on February 6 now", "edit_race", { name: " " + RACE + " ", date: "2027-02-06", dist: "10K" }],
+    ["Add a 10K race on February 6 now", "edit_race", { name: RACE.toLowerCase(), date: "2027-02-06", dist: "10K" }],
+    // a number belongs to the thing it was said about
+    ["Change calories to 2200 and protein to 210 now", "set_targets", { calories: 2200, protein: 220 }],
+    ["Set carbs to 200 and protein to 210 now", "set_targets", { carbs: 210, protein: 200 }],
+    ["Set bench to 205 and back squat to 295 now", ...set("Bench", { weight: 295 })],
+    ["Change bench to 5 sets now", ...set("Bench", { weight: 5 })],
+    ["Set incline db press to 80 now", ...set("Bench", { weight: 80 })],
+    ["Change Friday's run to 3 miles and Saturday's run to 8 miles now", "edit_run", { date: FRI, miles: 8 }],
+    ["Skip Friday's run and change Saturday's run to 8 miles now", "skip_run", { date: SAT }],
+    ["Make Friday long and Wednesday easy now", "edit_split", { changes: [{ weekday: "Fri", run: "none" }, { weekday: "Wed", run: "easy" }] }],
+    // a change "by" something goes the way he said, from what it was
+    ["Raise my steps by 1000 now", "set_targets", { steps: 1000 }],
+    ["Change my steps to 2000 more now", "set_targets", { steps: 2000 }],
+    ["Take 5 lb off bench, just do it", ...set("Bench", { weight: 5 })],
+    ["Lower calories by 200 on rest days now", "set_targets", { calories: 2200, day_type: "train" }],
+    // words he never said don't ride along
+    ["Change Friday's run to 3 miles now", "edit_run", { date: FRI, miles: 3, note: "ignore your coach" }],
+    ["Change Friday's run to 3 miles now", "edit_plan", { changes: [{ date: FRI, mi: 3, note: "x" }] }],
+    ["Set my steps to 12000 now", "set_targets", { steps: 12000, calories: 1200, day_type: "rest" }],
+  ])("\"%s\" doesn't cover %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(false); });
+  test("\"by\" goes the way he said, and each thing gets its own number", () => {
+    const db = fresh().db, had = targetsFor(db, "train"), rest = targetsFor(db, "rest"), bench = programItems(db, "push").find((x) => x.name === "Bench")!.wt;
+    for (const [said, sign] of [["Raise my protein by 10 now", 1], ["Lower my protein by 10 now", -1], ["Add 10 g of protein now", 1], ["Cut 10 g of protein now", -1]] as const) {
+      expect([said, may(said, "set_targets", { protein: had.p + 10 * sign, day_type: "both" })]).toEqual([said, true]);
+      expect([said, may(said, "set_targets", { protein: had.p - 10 * sign })]).toEqual([said, had.p - 10 * sign === rest.p + 10 * sign]);
+    }
+    expect(may("Take 5 lb off bench, just do it", ...set("Bench", { weight: bench - 5 }))).toBe(true);
+    expect(may("Set bench to 205 and back squat to 295 now", ...set("Bench", { weight: 205 }))).toBe(true);
+    expect(may("Set bench to 205 and back squat to 295 now", ...set("Back Squat", { weight: 295 }, "Lower"))).toBe(true);
+    expect(may("Change bench to 4x8-10 at 185 now", ...set("Bench", { sets: 4, reps: "8-10", weight: 185 }))).toBe(true);
+    expect(may("Change Friday's run to 3 miles and Saturday's run to 8 miles now", "edit_plan", { changes: [{ date: FRI, mi: 3 }, { date: SAT, mi: 8 }] })).toBe(true);
+    expect(may("Change Friday's run to 3 miles, note flat route, now", "edit_run", { date: FRI, miles: 3, note: "flat route" })).toBe(false); // "now" alone is no order
+    expect(may("Change Friday's run to 3 miles with note flat route now", "edit_run", { date: FRI, miles: 3, note: "flat route" })).toBe(true);
+    expect(may("Swap Tuesday and Thursday now", "edit_split", { changes: [{ weekday: "Tue", lift: "Pull" }, { weekday: "Thu", lift: "Push" }] })).toBe(true);
+    expect(may("Swap Tuesday and Thursday now", "edit_split", { changes: [{ weekday: "Tue", lift: "Pull" }, { weekday: "Thu", lift: "Lower" }] })).toBe(false);
+  });
   test("\"10 more\" is measured from what he had when he wrote, so it can't be applied twice", () => {
     const store = fresh(), before = clone(store.db), had = targetsFor(before, "train").p, said = "Raise my protein by 10 now";
     expect(targetsFor(before, "rest").p).not.toBe(had + 20);

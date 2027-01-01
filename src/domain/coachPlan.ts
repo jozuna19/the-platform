@@ -40,7 +40,7 @@ function weekday(x: unknown): number {
   const i = DOW_NAMES.findIndex((d) => d.toLowerCase() === String(x ?? "").trim().slice(0, 3).toLowerCase());
   return i < 0 ? bad("\"" + x + "\" isn't a weekday. Use Mon, Tue, Wed, Thu, Fri, Sat or Sun.") : i;
 }
-export const ROLE_WORDS: Record<string, RunRole> = {
+const ROLE_WORDS: Record<string, RunRole> = {
   quality: "quality", tempo: "quality", workout: "quality", interval: "quality", intervals: "quality", speed: "quality",
   easy: "easy", long: "long", none: "none", rest: "none", off: "none",
 };
@@ -62,8 +62,9 @@ const list = (x: unknown, what: string): any[] => (Array.isArray(x) && x.length 
 
 interface Request { title: string; changes: Change[]; extra?: string }
 
-/* one tool call as plan changes; throws BadInput with words the Coach can pass on */
-function toChanges(db: Doc, tool: string, input: any): Request {
+/* one tool call as plan changes; throws BadInput with words the Coach can pass on. sayso.ts judges these same
+ * changes, so what John allowed and what gets applied can't be read two ways. */
+export function toChanges(db: Doc, tool: string, input: any): Request {
   switch (tool) {
     case "edit_split":
       return {
