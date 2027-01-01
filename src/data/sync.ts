@@ -14,6 +14,8 @@ export interface SyncApi {
   isBackup(x: unknown): boolean;
   stamp(db: Doc): number;
   forget(db: Doc, path: string, list: unknown[], i: number): void;
+  /* with the forget of a set without an id: a checkmark of its card went with it, so a merge can count it */
+  tookOff(db: Doc, set: unknown): void;
   /* undoes a forget: puts the record back at place i, clears its tombstones and stamps it later than any copy of
    * them, so the delete can't win on another device. False when it is already back. */
   restore(db: Doc, path: string, list: unknown[], i: number, record: unknown): boolean;

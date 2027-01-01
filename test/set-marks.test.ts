@@ -348,6 +348,53 @@ describe("sync", () => {
         expectAll(base, a, b, [warms, behind + 2 - warms, want[i]]);
       });
     }
+    /* the same, but each device takes its set away again: the sets stay gone, and so does every checkmark that went with one */
+    const last = (s: Store) => s.db.lifts[s.db.lifts.length - 1];
+    const ticked = (behind: number) => { const s = old(3); s.db.lifts.length = behind; return start(s.db); };
+    const change = (s: Store, wt: number, marks = {}) => { later(); expect(editSet(s, last(s), wt, 8, marks)).toBe(true); };
+    const drop = (s: Store) => { later(); expect(deleteSet(s, last(s))).toBeTruthy(); };
+    const ways: [string, (s: Store) => void][] = [
+      ["deleted", drop],
+      ["edited and deleted", (s) => { change(s, 60); drop(s); }],
+      ["marked as a warm-up and deleted", (s) => { change(s, 40, { warm: true }); drop(s); }],
+      ["marked as a warm-up and taken back with undo set", (s) => { change(s, 40, { warm: true }); later(); expect(undoSet(s, TUE, NAME)).toBe("removed"); }],
+    ];
+    for (const [what, away] of ways) for (const [behind, want] of [[0, 1], [2, 2]]) {
+      test(`a Strength log set added on each and ${what}, with ${behind} sets behind 3 checkmarks`, () => {
+        const { base, a, b } = ticked(behind), one = localStore(clone(base));
+        const add = (s: Store, wt: number) => { later(); logLoose(s, TUE, NAME, wt, 8); away(s); };
+        add(a, 75); add(b, 80); add(one, 75); add(one, 80);
+        expect([card(a.db).done, card(b.db).done, card(one.db).done]).toEqual([2, 2, want]);
+        expectAll(base, a, b, [0, behind, want]);
+      });
+    }
+    test("a Strength log warm-up added and deleted on each takes nothing off", () => {
+      const { base, a, b } = ticked(0);
+      for (const s of [a, b]) { later(); logLoose(s, TUE, NAME, 40, 10, { warm: true }); drop(s); }
+      expectAll(base, a, b, [0, 0, 3]);
+    });
+    test("a Strength log set deleted on one and kept on the other: one checkmark off", () => {
+      const { base, a, b } = ticked(0);
+      later(); logLoose(a, TUE, NAME, 75, 8); drop(a);
+      later(); logLoose(b, TUE, NAME, 80, 8);
+      expectAll(base, a, b, [0, 1, 2]);
+    });
+    test("a delete that was undone takes nothing off, even when the cloud saw the delete", () => {
+      const { base, a, b } = ticked(0);
+      later(); logLoose(a, TUE, NAME, 75, 8);
+      later(); const undo = deleteSet(a, last(a))!, cloud = clone(a.db);
+      later(); expect(restoreSet(a, undo)).toBe(true);
+      const synced = localStore(clone(merge(cloud, a.db, cloud)));
+      later(); logLoose(b, TUE, NAME, 80, 8); drop(b);
+      expect(card(synced.db).done).toBe(3);
+      expectAll(base, synced, b, [0, 1, 2]);
+    });
+    test("restoring a backup from before the set was added and deleted brings its count back", () => {
+      const { base, a } = ticked(0);
+      later(); logLoose(a, TUE, NAME, 75, 8); drop(a);
+      later(); expect(a.importBackup(JSON.stringify(base))).toBe(true);
+      expect([card(a.db).done, a.db.lifts]).toEqual([3, []]);
+    });
   });
   test("a deleted set doesn't come back because an old copy still has it, marked or not", () => {
     const s = fresh();

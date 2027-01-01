@@ -248,7 +248,10 @@ export function undoSet(store: Store, k: string, name: string): "removed" | "unc
   const tracked = sets.filter((x, i) => x.id || (x.warm && !sets.slice(i + 1).some((y) => !y.id && counted.includes(y))));
   const record = tracked[tracked.length - 1];
   const remove = () => (store.remove("lifts", (db) => db.lifts, record) ? "removed" : null);
-  if (record?.warm) return remove();
+  if (record?.warm) {
+    if (record.counted) Sync.tookOff(store.db, record);
+    return remove();
+  }
   if (!own || own.done < 1) return null;
   uncount(day, own);
   if (record) return remove();
@@ -293,6 +296,7 @@ export function deleteSet(store: Store, record: Lift): DeletedSet | null {
     gone.card = { ex: { ...counted }, index: day.exercises!.indexOf(counted), finished: !!day.finished };
     uncount(day, counted);
   }
+  if (counted || set.counted) Sync.tookOff(db, set); // a warm-up marked `counted` took its checkmark off back then
   Sync.forget(db, "lifts", db.lifts, index);
   db.lifts.splice(index, 1);
   if (gone.card && counted!.done === 0 && !setsOn(db, counted!.name, set.d).length) {

@@ -462,6 +462,16 @@ function forget(db,path,list,i){
   db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
 }
 
+/* Call when a set without an id is deleted and a checkmark went with it, then or when it was marked as a warm-up. Its
+ * tombstone can't tell, and countSets has to know. Kept with the tombstones, so it reaches every device as they do. */
+var TOOK="count|";
+function tookOff(db,x){
+  var o=hasId(x)?null:setOrigin(x.d,x.lift,x.ts);
+  if(!o) return;
+  db.meta.deleted=db.meta.deleted||{};
+  db.meta.deleted[TOOK+o]=stamp(db);
+}
+
 /* Undoes a forget: puts `record` back at place i. Its tombstones are cleared here, but the cloud or another
  * device may already hold them, and tombstones merge as a union. So the record also gets a rev later than any of
  * them and wins over its own delete everywhere. False when the record is already back (nothing is added). */
@@ -471,6 +481,7 @@ function restore(db,path,list,i,record){
   if(twins&&(hasId(x)||key===exerciseKey)) return false; // these are one record per key
   var deleted=db.meta.deleted=db.meta.deleted||{}, marks=[path+"|"+k+"#"+twins], old=legacyKeyOf(path);
   if(old&&hasId(x)) marks.push(path+"|"+old(x)+"#"+list.filter(function(y){ return old(y)===old(x); }).length);
+  if(path==="lifts"&&!hasId(x)) marks.push(TOOK+setOrigin(x.d,x.lift,x.ts));
   x.rev=stamp(db);
   marks.forEach(function(m){ x.rev=Math.max(x.rev,(deleted[m]||0)+1); delete deleted[m]; });
   list.splice(at,0,x);
@@ -571,6 +582,18 @@ function setOrigins(d){
   });
   return out;
 }
+/* the deleted sets of a document that took a checkmark with them (see tookOff), by day. One that is back isn't deleted. */
+function goneByDay(d){
+  var out=Object.create(null), here=Object.create(null);
+  d.lifts.forEach(function(x){ if(!hasId(x)) here[setOrigin(x.d,x.lift,x.ts)]=true; });
+  Object.keys(d.meta.deleted).forEach(function(t){
+    if(t.slice(0,TOOK.length)!==TOOK) return;
+    var o=t.slice(TOOK.length), k;
+    try{ k=JSON.parse(o); }catch(e){ return; }
+    if(Array.isArray(k)&&str(k[0])&&str(k[1])&&!here[o]) (out[k[0]]=out[k[0]]||[]).push({origin:o,x:{lift:k[1]}});
+  });
+  return out;
+}
 /* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
  * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
  * nowhere on its day. The card comes back from the copy that still has it (the later one, if both do), else it is
@@ -605,9 +628,10 @@ function keepCards(doc,mine,theirs,ctx){
  * A set with an id is its card's. One without an id is when a copy shows it was counted there: it is a warm-up marked
  * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set no other
  * copy knows of, edited since or not, is just a new one from the Strength log, which no card counts. Marking one of those
- * as a warm-up took a checkmark off, so each of them takes one here, while there are any. */
+ * as a warm-up took a checkmark off, so each of them takes one here, while there are any. So does each one that was
+ * deleted with a checkmark before another copy knew of it. A backup's count wins over deletes made since. */
 function countSets(doc,base,mine,theirs,ctx){
-  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d),origins:setOrigins(d)}; });
+  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d),origins:setOrigins(d),gone:ctx.restoring?Object.create(null):goneByDay(d)}; });
   Object.keys(doc.log).forEach(function(day){
     var cards=(doc.log[day]||{}).exercises||[];
     cards.forEach(function(x){
@@ -619,7 +643,10 @@ function countSets(doc,base,mine,theirs,ctx){
         var y=((e&&e.exercises)||[]).filter(function(z){ return exerciseKey(z)===name; })[0];
         var sets=setsOfCard(s.sets[day],cards,name);
         sets.forEach(function(z){ copies[z.k]=(copies[z.k]||0)+1; });
-        return {from:s.doc,origins:s.origins,card:!!y,done:y?num(y.done)||0:0,sets:sets};
+        var gone=!y?0:setsOfCard(s.gone[day],cards,name).filter(function(z){
+          return !sides.some(function(o){ return o!==s&&o.origins[z.origin]===true; });
+        }).length;
+        return {from:s.doc,origins:s.origins,card:!!y,done:y?num(y.done)||0:0,sets:sets,gone:gone};
       });
       held.forEach(function(h){
         if(!h.card) return;
@@ -635,23 +662,24 @@ function countSets(doc,base,mine,theirs,ctx){
       });
       var ticks=function(d){
         var h=held.filter(function(z){ return z.from===d; })[0];
-        return h&&h.card?h.done-h.sets.filter(isCounted).length+h.sets.filter(tookOne).length:undefined;
+        return h&&h.card?h.done-h.sets.filter(isCounted).length+h.sets.filter(tookOne).length+h.gone:undefined;
       };
       var tb=ticks(base), tm=ticks(mine), tt=ticks(theirs), t;
       // below zero: a checkmark he took back while its set stayed. Without a base, 0 isn't "nothing known" next to that
       if(tb===undefined&&tm!==undefined&&tt!==undefined&&Math.min(tm,tt)<0) t=ctx.preferMine?tm:tt;
       else t=merge(tb,tm,tt,"done",ctx)||0;
       var left=setsOfCard(now[day],cards,name);
-      if(t>0) t=Math.max(0,t-left.filter(tookOne).length);
+      var gone=held.reduce(function(n,h){ return h.from===base?n:n+h.gone; },0);
+      if(t>0) t=Math.max(0,t-left.filter(tookOne).length-gone);
       var done=Math.max(0,t+left.filter(isCounted).length);
       if(done!==(num(x.done)||0)) x.done=done;
     });
   });
 }
 
-function mergeDocs(base,mine,theirs,preferMine){
+function mergeDocs(base,mine,theirs,preferMine,restoring){
   var deleted=tombstones(mine.meta.deleted,theirs.meta.deleted);
-  var ctx={preferMine:preferMine,deleted:deleted};
+  var ctx={preferMine:preferMine,deleted:deleted,restoring:restoring===true};
   var doc=clone(merge(base||undefined,mine,theirs,"",ctx)); // a copy: countSets must not change its inputs
   keepCards(doc,mine,theirs,ctx);
   countSets(doc,base,mine,theirs,ctx);
@@ -753,7 +781,7 @@ function importBackup(current,file){
   fileMarksWin();
   Object.keys(theirs.food).forEach(function(day){ revive("food."+day,theirs.food[day]); fileWins(mine.food[day],theirs.food[day],foodKey); });
   Object.keys(theirs.log).forEach(function(day){ revive("log."+day+".exercises",theirs.log[day]&&theirs.log[day].exercises); });
-  var doc=clone(mergeDocs(null,mine,theirs,false));
+  var doc=clone(mergeDocs(null,mine,theirs,false,true));
   doc.meta.updated=at;
   return doc;
 }
@@ -781,7 +809,7 @@ function isBackup(x){
 /* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
 function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
 
-var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,liftName:liftName,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,liftName:liftName,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,tookOff:tookOff,restore:restore,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();
