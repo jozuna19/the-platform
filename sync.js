@@ -629,7 +629,9 @@ function keepCards(doc,mine,theirs,ctx){
  * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set no other
  * copy knows of, edited since or not, is just a new one from the Strength log, which no card counts. Marking one of those
  * as a warm-up took a checkmark off, so each of them takes one here, while there are any. So does each one that was
- * deleted with a checkmark before another copy knew of it. A backup's count wins over deletes made since. */
+ * deleted with a checkmark before another copy knew of it. A backup's count wins over deletes made since.
+ * "Undo set" on a set without an id clears its checkmark and leaves the set, so the checkmark part can be below zero, but
+ * never by more than the sets without an id that are left: a set with an id always counts. */
 function countSets(doc,base,mine,theirs,ctx){
   var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d),origins:setOrigins(d),gone:ctx.restoring?Object.create(null):goneByDay(d)}; });
   Object.keys(doc.log).forEach(function(day){
@@ -665,13 +667,17 @@ function countSets(doc,base,mine,theirs,ctx){
         return h&&h.card?h.done-h.sets.filter(isCounted).length+h.sets.filter(tookOne).length+h.gone:undefined;
       };
       var tb=ticks(base), tm=ticks(mine), tt=ticks(theirs), t;
-      // below zero: a checkmark he took back while its set stayed. Without a base, 0 isn't "nothing known" next to that
-      if(tb===undefined&&tm!==undefined&&tt!==undefined&&Math.min(tm,tt)<0) t=ctx.preferMine?tm:tt;
+      // below zero: checkmarks he took back while their sets stayed, on the device that took back the most
+      var below=held.reduce(function(n,h){ return h.card&&h.from!==base?Math.min(n,h.done-h.sets.filter(isCounted).length):n; },0);
+      // without a base, 0 isn't "nothing known" next to that
+      if(tb===undefined&&tm!==undefined&&tt!==undefined&&below<0) t=ctx.preferMine?tm:tt;
       else t=merge(tb,tm,tt,"done",ctx)||0;
-      var left=setsOfCard(now[day],cards,name);
+      var left=setsOfCard(now[day],cards,name), counts=left.filter(isCounted);
       var gone=held.reduce(function(n,h){ return h.from===base?n:n+h.gone; },0);
-      if(t>0) t=Math.max(0,t-left.filter(tookOne).length-gone);
-      var done=Math.max(0,t+left.filter(isCounted).length);
+      t=Math.max(below,t-left.filter(tookOne).length-gone);
+      // only a set without an id can be there unchecked: once it is deleted or a warm-up, it takes nothing off the others
+      t=Math.max(t,-counts.filter(function(e){ return !hasId(e.x); }).length);
+      var done=Math.max(0,t+counts.length);
       if(done!==(num(x.done)||0)) x.done=done;
     });
   });

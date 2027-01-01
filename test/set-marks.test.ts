@@ -395,6 +395,33 @@ describe("sync", () => {
       later(); expect(a.importBackup(JSON.stringify(base))).toBe(true);
       expect([card(a.db).done, a.db.lifts]).toEqual([3, []]);
     });
+    /* "undo set" on a set without an id clears a checkmark and leaves the set, so the count is below its sets */
+    const undo = (s: Store) => { later(); expect(undoSet(s, TUE, NAME)).toBe("unchecked"); };
+    const undoThenLog = (s: Store) => { undo(s); log(s, 75, 6); };
+    const others: [string, (s: Store) => void, number][] = [["deletes", (s) => gone(s, 1000), 0], ["marks as a warm-up", (s) => warm(s, 1000), 1]];
+    for (const [what, other, warms] of others) for (const undoFirst of [true, false]) {
+      test(`a checkmark taken back and a new set logged on one, while the other ${what} the old set ${undoFirst ? "after" : "before"} that: the new set counts`, () => {
+        const { base, a, b } = start(old(1).db);
+        if (undoFirst) { undoThenLog(a); other(b); } else { other(b); undoThenLog(a); }
+        expectAll(base, a, b, [warms, 1, 1]);
+        for (const [x, y] of [[a.db, b.db], [b.db, a.db]]) expect(workingSetsOn(merge(base, x, y), NAME, TUE).map((z) => z.wt)).toEqual([75]);
+      });
+    }
+    for (const [behind, undos] of [[1, 1], [2, 2]]) {
+      test(`a checkmark taken back after a Strength log set was added and deleted stays off on an idle device, with ${behind} sets behind ${behind + 1} checkmarks`, () => {
+        const s = old(behind + 1);
+        s.db.lifts.length = behind;
+        const { base, a, b } = start(s.db);
+        let cloud = clone(base);
+        const sync = () => { const next = clone(merge(cloud, a.db, cloud)); expect(card(next).done).toBe(card(a.db).done); cloud = next; };
+        later(); logLoose(a, TUE, NAME, 75, 8); sync();
+        drop(a); sync();
+        for (let i = 0; i < undos; i++) { undo(a); sync(); }
+        expect(card(cloud).done).toBe(0);
+        expectAll(base, a, b, [0, behind, 0]);
+        expectAll(base, localStore(clone(cloud)), b, [0, behind, 0]);
+      });
+    }
   });
   test("a deleted set doesn't come back because an old copy still has it, marked or not", () => {
     const s = fresh();
