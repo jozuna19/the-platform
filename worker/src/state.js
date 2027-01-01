@@ -152,6 +152,11 @@ export function stateFallback(request, env) {
   return run;
 }
 
+/* /state, one writer at a time with a revision check */
+export const stateRequest = (env, method, headers, body) => (env.STATE_STORE
+  ? env.STATE_STORE.get(env.STATE_STORE.idFromName("john")).fetch("https://state-store/", { method, headers, body })
+  : stateFallback(new Request("https://state-store/", { method, headers, body }), env));
+
 async function fallbackOnce(request, ns) {
   const kv = ns.getWithMetadata
     ? await ns.getWithMetadata(STATE_KEY)

@@ -61,45 +61,99 @@ async function later(fn) {
   try { return await fn(); } finally { Date.now = real; }
 }
 
-for (const [label, binding] of [["ledger", true], ["KV fallback", false]]) {
-  test(`${label}: one workout becomes one activity, however often it is sent`, async () => {
-    const s = setup({ binding });
-    assert.deepEqual(await s.post(), { ok: true, id: 77 });
-    assert.deepEqual(await s.post(), { ok: true, duplicate: true, id: 77 });
-    assert.deepEqual(await later(() => s.post({ ...LIFT, name: "Renamed", elapsed: 1200 })), { ok: true, duplicate: true, id: 77 });
-    assert.equal(s.sent.length, 1);
-    assert.deepEqual(s.sent[0], { auth: "Bearer ACCESS-1", form: {
-      name: "Push workout", type: "WeightTraining", sport_type: "WeightTraining", start_date_local: DAY + "T18:05:00Z", elapsed_time: "900", description: "1 exercise · 3 sets",
-    } });
-  });
-  test(`${label}: two devices at the same moment post it once`, async () => {
-    const s = setup({ binding, create: [async () => { await new Promise((r) => setTimeout(r, 20)); return reply(201, { id: 77 }); }] });
-    const call = () => s.post();
-    const out = await Promise.all([call(), call(), call()]);
-    assert.equal(s.sent.length, 1);
-    assert.equal(out.filter((x) => x.ok && !x.duplicate).length, 1);
-  });
-  test(`${label}: a try without an answer is looked up before another one is sent`, async () => {
-    const there = () => reply(200, [{ id: 88, name: LIFT.name, start_date_local: DAY + "T18:05:00Z" }]);
+const RUN = { key: "run:" + DAY, sport: "Run", name: "Easy 5", description: "5 mi", start: DAY + "T07:00:00", elapsed: 2700, meters: 8047 };
+test("one workout becomes one activity, however often it is sent", async () => {
+  const s = setup();
+  assert.deepEqual(await s.post(), { ok: true, id: 77 });
+  assert.deepEqual(await s.post(), { ok: true, duplicate: true, id: 77 });
+  assert.deepEqual(await later(() => s.post({ ...LIFT, name: "Renamed", elapsed: 1200 })), { ok: true, duplicate: true, id: 77 });
+  assert.equal(s.sent.length, 1);
+  assert.deepEqual(s.sent[0], { auth: "Bearer ACCESS-1", form: {
+    name: "Push workout", type: "WeightTraining", sport_type: "WeightTraining", start_date_local: DAY + "T18:05:00Z", elapsed_time: "900", description: "1 exercise · 3 sets",
+  } });
+});
+test("two devices at the same moment post it once", async () => {
+  const s = setup({ create: [async () => { await new Promise((r) => setTimeout(r, 20)); return reply(201, { id: 77 }); }] });
+  const call = () => s.post();
+  const out = await Promise.all([call(), call(), call()]);
+  assert.equal(s.sent.length, 1);
+  assert.equal(out.filter((x) => x.ok && !x.duplicate).length, 1);
+});
+test("a try without an answer is looked up before another one is sent", async () => {
+  for (const body of [LIFT, RUN]) {
+    const there = () => reply(200, [{ id: 88, name: body.name, start_date_local: body.start + "Z" }]);
     for (const lost of [() => { throw new Error("timeout"); }, () => reply(502), () => new Response("<html>", { status: 200 })]) {
-      const s = setup({ binding, create: [lost], list: there });
-      assert.deepEqual(await s.post(), { ok: false, reason: "failed" });
-      assert.deepEqual(await s.post(), { ok: false, reason: "busy" });
-      assert.deepEqual(await later(() => s.post()), { ok: true, duplicate: true, id: 88 });
+      const s = setup({ create: [lost], list: there });
+      assert.deepEqual(await s.post(body), { ok: false, reason: "failed" });
+      assert.deepEqual(await s.post(body), { ok: false, reason: "busy" });
+      assert.deepEqual(await later(() => s.post(body)), { ok: true, duplicate: true, id: 88 });
       assert.equal(s.sent.length, 1);
     }
-  });
-  test(`${label}: when it isn't there, it is sent again; when Strava can't say, it isn't`, async () => {
-    const gone = setup({ binding, create: [() => reply(502), () => reply(201, { id: 99 })] });
-    await gone.post();
-    assert.deepEqual(await later(() => gone.post()), { ok: true, id: 99 });
-    assert.equal(gone.sent.length, 2);
-    const unsure = setup({ binding, create: [() => reply(502)], list: () => reply(500) });
-    await unsure.post();
-    assert.deepEqual(await later(() => unsure.post()), { ok: false, reason: "failed" });
-    assert.equal(unsure.sent.length, 1);
-  });
-}
+  }
+});
+test("when it isn't there, it is sent again; when Strava can't say, it isn't", async () => {
+  const gone = setup({ create: [() => reply(502), () => reply(201, { id: 99 })] });
+  await gone.post();
+  assert.deepEqual(await later(() => gone.post()), { ok: true, id: 99 });
+  assert.equal(gone.sent.length, 2);
+  const unsure = setup({ create: [() => reply(502)], list: () => reply(500) });
+  await unsure.post(RUN); // a run isn't looked up on its first try
+  assert.deepEqual(await later(() => unsure.post(RUN)), { ok: false, reason: "failed" });
+  assert.equal(unsure.sent.length, 1);
+  assert.deepEqual(await unsure.post(), { ok: false, reason: "failed" }); // a lift is, always
+  assert.equal(unsure.sent.length, 1);
+});
+
+test("without the ledger binding nothing is sent, by any isolate", async () => {
+  const s = setup({ binding: false });
+  assert.deepEqual(await Promise.all([s.post(), s.post(RUN)]), [{ ok: false, reason: "unavailable" }, { ok: false, reason: "unavailable" }]);
+  assert.deepEqual([s.sent.length, s.lists.length], [0, 0]);
+});
+
+const OFF = JSON.stringify({ ...ON, settings: { stravaPost: { on: false, ts: 9 } } });
+test("turned off while a post waits its turn: it isn't sent", async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const s = setup({ create: [async () => { await held; return reply(201, { id: 77 }); }] });
+  const first = s.post(), second = s.post(RUN); // both let in while posting was on
+  while (!s.sent.length) await new Promise((r) => setTimeout(r, 1));
+  s.kv.set("state:john", OFF);
+  release();
+  assert.deepEqual([await first, await second], [{ ok: true, id: 77 }, { ok: false, reason: "off" }]);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.stored.has(RUN.key), false); // never left, so it isn't taken for a try that might have landed
+  s.kv.set("state:john", JSON.stringify(ON));
+  assert.equal((await s.post(RUN)).ok, true);
+});
+test("turned off at the last moment, after Strava was asked what it has: it isn't sent, and an earlier try is remembered", async () => {
+  let off = false;
+  const s = setup({ create: [() => reply(502)], list: () => { if (off) s.kv.set("state:john", OFF); return reply(200, []); } });
+  await s.post();
+  const tried = structuredClone(s.stored.get(LIFT.key));
+  off = true;
+  assert.deepEqual(await later(() => s.post()), { ok: false, reason: "off" });
+  assert.equal(s.sent.length, 1);
+  assert.deepEqual(s.stored.get(LIFT.key), tried);
+});
+test("the setting can't be read at the last moment: nothing is sent", async () => {
+  const s = setup({ list: () => { s.kv.set("state:john", "{not json"); return reply(200, []); } });
+  assert.deepEqual(await s.post(), { ok: false, reason: "failed" });
+  assert.equal(s.sent.length, 0);
+});
+
+test("a lift on a day Strava already has a strength activity isn't posted, then or later", async () => {
+  const at = (time, extra) => ({ id: 5, name: "Evening session", start_date_local: DAY + "T" + time + "Z", ...extra });
+  for (const a of [at("18:00:00", { sport_type: "WeightTraining" }), at("06:30:00", { type: "WeightTraining" }), at("18:10:00", { sport_type: "Workout", name: "Strength Training" })]) {
+    const s = setup({ list: () => reply(200, [at("07:00:00", { id: 4, sport_type: "Run" }), a]) });
+    assert.deepEqual(await s.post(), { ok: true, duplicate: true, id: 5 });
+    assert.deepEqual(await s.post(), { ok: true, duplicate: true, id: 5 });
+    assert.equal(s.sent.length, 0);
+  }
+  const others = [at("07:00:00", { sport_type: "Run" }), at("12:00:00", { sport_type: "Workout", name: "Core" }), { ...at("", { sport_type: "WeightTraining" }), start_date_local: "2027-01-04T18:00:00Z" }];
+  const s = setup({ list: () => reply(200, others) });
+  assert.deepEqual(await s.post(), { ok: true, id: 77 });
+  assert.equal((await s.post(RUN)).ok, true); // and a strength activity never stops a run
+});
 
 test("the setting is off, missing or unreadable in the synced copy: nothing is sent", async () => {
   const docs = [null, { ...ON, settings: {} }, { ...ON, settings: { stravaPost: { on: false, ts: 9 } } }, { ...ON, settings: { stravaPost: { on: "true", ts: 9 } } }, { ...ON, settings: { stravaPost: true } }];
@@ -154,7 +208,7 @@ test("an expired token is refreshed first, and keeps the permission", async () =
 
 test("a run has its distance; anything malformed is refused before Strava hears of it", async () => {
   const s = setup();
-  assert.equal((await s.post({ key: "run:" + DAY, sport: "Run", name: "Easy 5", description: "5 mi", start: DAY + "T07:00:00", elapsed: 2700, meters: 8047 })).ok, true);
+  assert.equal((await s.post(RUN)).ok, true);
   assert.equal(s.sent[0].form.distance, "8047");
   const bad = [null, {}, { ...LIFT, key: "lift:today" }, { ...LIFT, sport: "Run" }, { ...LIFT, name: " " }, { ...LIFT, description: "x".repeat(4001) }, { ...LIFT, start: "2027-01-06T18:05:00" }, { ...LIFT, start: DAY + "T99:00:00" }, { ...LIFT, elapsed: 0 }, { ...LIFT, elapsed: 1.5 }, { ...LIFT, meters: -1 }];
   for (const b of bad) assert.deepEqual(await s.post(b), { ok: false, reason: "bad" }, JSON.stringify(b));

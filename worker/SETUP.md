@@ -37,10 +37,10 @@ After both are out, a phone or tab still on an older build can't save once the w
 lift day has been edited (it gets a 426). It catches up by itself after the app updates.
 
 **Build 63 (posting to Strava): also the Worker first.** The deploy adds the `PostLedger` Durable Object
-(migration `v3` in `wrangler.toml`); no new secret is needed. Posting is off until John turns it on under
-Settings, Strava, and then taps **Re-authorize Strava** and leaves the upload permission ticked. Tokens
-saved before this build count as read-only. Until the new permission is there, nothing is posted and
-everything else works as before.
+(migration `v3` in `wrangler.toml`); no new secret is needed. Without that binding the Worker posts nothing.
+Posting is off until John turns it on under Settings, Strava. Tokens saved before this build count as
+read-only, so the first try asks him to tap **Re-authorize Strava** and leave the upload permission ticked.
+The switch stays off until that permission is there; then he turns it on. Everything else works as before.
 
 ## 5. Smoke test
 ```bash

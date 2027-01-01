@@ -12,7 +12,7 @@ import { trainingDays } from "../domain/streaks";
 import { supersetOf, toggleSuperset } from "../domain/supersets";
 import { addExercise, bestWeight, isDayDone, isLiftKind, kindInfo, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
 import { syncText } from "../data/store";
-import { needsStravaAuth, setStravaPosting } from "../data/stravaPoster";
+import { canPostToStrava, setStravaPosting } from "../data/stravaPoster";
 import type { RunType } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { Icon, type IconName } from "../ui/icons";
@@ -31,6 +31,12 @@ export function SettingsSheet() {
   const [tok, setTok] = useState(store.cfg.tok || "");
   const [testing, setTesting] = useState<string | null>(null);
   const { connected: strava, athlete } = store.strava;
+  const [needsAuth, setNeedsAuth] = useState(false); // he tried to turn posting on without the permission
+  const setPosting = (e: Event) => {
+    const box = e.target as HTMLInputElement;
+    setNeedsAuth(!setStravaPosting(store, box.checked));
+    box.checked = postingOn(store.db); // a refused tap has already ticked the box
+  };
   // the store's live status, so this never says "in sync" after a failed sync
   const status = testing ?? (store.connected() ? syncText(store.status, store.syncError) : "Not connected yet.");
 
@@ -92,11 +98,11 @@ export function SettingsSheet() {
           <p class="muted small">{strava ? "Connected" + (athlete?.name ? " as " + athlete.name : "") + " · " + store.strava.acts.length + " activities." : strava === false ? "Not connected. The plan won't auto-check until you connect." : "Checking…"}</p>
           {strava ? <button class="btn ghost full" onClick={() => void disconnectStrava()}>Disconnect Strava</button>
             : <button class="btn full strava" onClick={() => void connectStrava()}>Connect Strava</button>}
-          <label class="check"><input type="checkbox" checked={postingOn(store.db)} onChange={(e) => setStravaPosting(store, (e.target as HTMLInputElement).checked)} />Post finished workouts to Strava</label>
-          <p class="muted small">Posts each lift workout, and planned runs you log by hand, with a short summary. Runs already on Strava are left alone.</p>
-          {needsStravaAuth(store) && (
+          <label class="check"><input type="checkbox" checked={postingOn(store.db)} onChange={setPosting} />Post finished workouts to Strava</label>
+          <p class="muted small">Posts each lift workout about 10 minutes after you finish it, and planned runs you log by hand, with a short summary. Workouts already on Strava are left alone.</p>
+          {needsAuth && !canPostToStrava(store) && (
             <>
-              <p class="warn small" role="alert">Strava hasn't given permission to post, so nothing is posted yet. Re-authorize and leave the upload box ticked.</p>
+              <p class="warn small" role="alert">Strava hasn't given permission to post, so this stays off. Re-authorize, leave the upload box ticked, then turn it on.</p>
               <button class="btn full strava" onClick={() => void connectStrava(true)}>Re-authorize Strava</button>
             </>
           )}

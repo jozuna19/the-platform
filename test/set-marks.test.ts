@@ -20,6 +20,11 @@ const later = (ms = 60_000) => vi.advanceTimersByTime(ms);
 const fresh = () => { const s = localStore(); setKind(s, TUE, "push"); return s; };
 const log = (s: Store, wt: number, reps: number, marks = {}, name = NAME, d = TUE) => { later(); return logSet(s, d, name, wt, reps, Date.now(), marks); };
 const card = (db: Doc, name = NAME, d = TUE) => sessionFor(db, d).exercises.find((x) => x.name === name)!;
+/* a day from before sets had ids, with n of its 3 sets logged and counted */
+const old = (n: number) => localStore(doc({
+  lifts: Array.from({ length: n }, (_, i) => ({ lift: NAME, wt: 70, reps: 8, d: TUE, ts: 1000 + i })),
+  log: { [TUE]: { kind: "push", exercises: [{ name: NAME, scheme: "3 × 8", target: 3, done: n, ts: 1 }] } },
+}));
 const marks = (db: Doc) => setsOn(db, NAME, TUE).map((x) => [x.wt, x.reps, x.warm ?? false, x.rpe ?? null]);
 
 describe("logging", () => {
@@ -131,6 +136,46 @@ describe("editing and deleting", () => {
     undoSet(s, TUE, NAME);
     expect([marks(s.db), card(s.db).done]).toEqual([[], 0]);
   });
+  test("undo set takes back a warm-up without an id too, and says what it did", () => {
+    const s = fresh();
+    logLoose(s, TUE, NAME, 40, 10, { warm: true });
+    expect([undoSet(s, TUE, NAME), marks(s.db)]).toEqual(["removed", []]);
+    expect(undoSet(s, TUE, NAME)).toBeNull();
+    // a day still on the program, nothing written for it yet: its card shows the warm-up, so undo works there
+    const plain = localStore();
+    logLoose(plain, TUE, NAME, 40, 10, { warm: true });
+    expect([plain.db.log[TUE], undoSet(plain, TUE, NAME), plain.db.lifts]).toEqual([undefined, "removed", []]);
+  });
+  test("undo set on older checkmarks: only the count drops, no set is claimed, and an earlier warm-up waits its turn", () => {
+    const s = old(1);
+    later(); logLoose(s, TUE, NAME, 40, 10, { warm: true });
+    s.db.lifts[1].ts = 1; // warmed up first
+    expect([undoSet(s, TUE, NAME), card(s.db).done, s.db.lifts.length]).toEqual(["unchecked", 0, 2]);
+    expect([undoSet(s, TUE, NAME), marks(s.db)]).toEqual(["removed", [[70, 8, false, null]]]);
+  });
+  test("a set without an id gets its place in the count back when the mark comes off, through edits and a sync", () => {
+    const s = old(2);
+    const set = () => s.db.lifts[0];
+    const before = clone(s.db);
+    later(); editSet(s, set(), 70, 8, { warm: true });
+    expect([card(s.db).done, workingSetsOn(s.db, NAME, TUE).length]).toEqual([1, 1]);
+    later(); editSet(s, set(), 65, 8, { rpe: 5 }); // still a warm-up
+    const other = localStore(clone(merge(before, before, s.db)));
+    expect(card(other.db).done).toBe(1);
+    later(); editSet(other, warmupsOn(other.db, NAME, TUE)[0], 65, 8, { warm: false });
+    expect([card(other.db).done, card(other.db).target]).toEqual([2, 3]);
+    expect(other.db.lifts.some((x) => "counted" in x || "warm" in x)).toBe(false);
+  });
+  test("a Strength log set the card never counted doesn't join the count by being marked and unmarked", () => {
+    const s = fresh();
+    for (const warm of [true, false]) {
+      logLoose(s, TUE, NAME, 40, 10, { warm });
+      const set = () => s.db.lifts[s.db.lifts.length - 1];
+      later(); editSet(s, set(), 40, 10, { warm: true });
+      later(); editSet(s, set(), 40, 10, { warm: false });
+      expect(card(s.db).done).toBe(0);
+    }
+  });
   test("removing the exercise removes its warm-ups too; changing the day type keeps an exercise with one", () => {
     const s = fresh();
     log(s, 40, 10, { warm: true });
@@ -138,6 +183,40 @@ describe("editing and deleting", () => {
     expect(card(s.db)).toBeTruthy();
     expect(removeExercise(s, TUE, NAME)).toBe(1);
     expect(s.db.lifts).toEqual([]);
+  });
+});
+
+describe("restoring a backup", () => {
+  const restore = (s: Store, file: Doc) => { later(); expect(s.importBackup(JSON.stringify(file))).toBe(true); return s.db; };
+  test("the file's marks win on a set without an id, and keep winning on the next sync", () => {
+    const s = fresh();
+    logLoose(s, TUE, NAME, 70, 8, { rpe: 6 });
+    const file = clone(s.db);
+    later(); editSet(s, s.db.lifts[0], 70, 8, { rpe: 9 });
+    const cloud = clone(s.db);
+    expect(marks(restore(s, file))).toEqual([[70, 8, false, 6]]);
+    expect(marks(merge(cloud, s.db, cloud))).toEqual([[70, 8, false, 6]]);
+    expect(marks(merge(null, cloud, s.db))).toEqual([[70, 8, false, 6]]);
+  });
+  test("a mark the file doesn't have comes off", () => {
+    const s = fresh();
+    logLoose(s, TUE, NAME, 70, 8);
+    const file = clone(s.db);
+    later(); editSet(s, s.db.lifts[0], 70, 8, { rpe: 9 });
+    expect(marks(restore(s, file))).toEqual([[70, 8, false, null]]);
+  });
+  test("the card's count follows a warm-up mark the file changes, both ways", () => {
+    for (const n of [1, 2]) {
+      const s = old(n), plain = clone(s.db);
+      later(); editSet(s, s.db.lifts[0], 70, 8, { warm: true });
+      const warm = clone(s.db);
+      expect([card(restore(s, plain)).done, warmupsOn(s.db, NAME, TUE).length]).toEqual([n, 0]);
+      expect([card(restore(s, warm)).done, warmupsOn(s.db, NAME, TUE).length]).toEqual([n - 1, 1]);
+    }
+  });
+  test("a set the file agrees on isn't touched", () => {
+    const s = old(1);
+    expect(restore(s, clone(s.db)).lifts[0]).not.toHaveProperty("rev");
   });
 });
 

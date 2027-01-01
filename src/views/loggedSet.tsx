@@ -43,7 +43,8 @@ interface Draft extends Values { from: Values }
 
 /* The weight and reps are real fields styled as text, so one tap focuses them and opens the phone's keypad.
  * Enter, Save or leaving the row saves; Escape or Cancel doesn't. Spread `row` on the element that holds both
- * fields and the buttons. `marks` are the warm-up and RPE controls, to show while the row is being edited. */
+ * fields and the buttons. `marks` are the warm-up and RPE controls, to show while the row is being edited; each of those
+ * saves as it is tapped. */
 export function useSetEdit(rec: Lift, label: string, unit = "reps") {
   const store = useStore();
   const draft = useRef<Draft | null>(null); // a ref: blur can fire before the next draw
@@ -70,6 +71,17 @@ export function useSetEdit(rec: Lift, label: string, unit = "reps") {
     const ok = editSet(store, rec, next.wt, next.reps, marks);
     if (!quiet) toast(ok ? "Set updated" : "That set is already gone");
     return ok;
+  };
+  /* A mark is saved the moment it is tapped, along with what he typed so far: iOS doesn't focus a tapped button, so
+   * nothing would tell the row later that he left it. The row stays open for more changes. */
+  const mark = (m: { warm?: boolean; rpe?: number | null }) => {
+    const d = draft.current || open();
+    const typed = readSet(d.wt !== d.from.wt ? d.wt : String(rec.wt), d.reps !== d.from.reps ? d.reps : String(rec.reps));
+    const next = typed || rec; // a value that can't be a set stays in its field, unsaved
+    if (!editSet(store, rec, next.wt, next.reps, m)) { set(null); toast("That set is already gone"); return; }
+    const from = { wt: String(next.wt), reps: String(next.reps), warm: m.warm ?? d.warm, rpe: m.rpe === undefined ? d.rpe : m.rpe };
+    set({ ...from, ...(typed ? {} : { wt: d.wt, reps: d.reps }), from });
+    toast("Set updated");
   };
   const latest = useRef(save);
   latest.current = save;
@@ -109,7 +121,7 @@ export function useSetEdit(rec: Lift, label: string, unit = "reps") {
     row,
     wt: field("wt"),
     reps: field("reps"),
-    marks: draft.current && <MarkFields label={label} warm={draft.current.warm} rpe={draft.current.rpe} onChange={(m) => set({ ...(draft.current || open()), ...m })} />,
+    marks: draft.current && <MarkFields label={label} warm={draft.current.warm} rpe={draft.current.rpe} onChange={mark} />,
     save: <button type="button" class="link" onClick={() => void save(false)}>save</button>,
     cancel: <button type="button" class="link" onClick={() => set(null)}>cancel</button>,
   };

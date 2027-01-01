@@ -148,9 +148,10 @@ var ATOMIC=/^(runProfile|(runPlan|feel|coachToday|readyApplied)\.[^.]+)$/;
 /* records Undo can put back after a delete (see restore) */
 var RESTORABLE=/^(lifts|log\.[^.]+\.exercises)\.\*$/;
 
-/* What a logged set can carry besides its weight and reps: warm (a warm-up, true or absent) and rpe (1 to 10 in
- * halves, or absent). They aren't part of any key, so changing one never needs a tombstone. */
-var SET_MARKS=["warm","rpe"];
+/* What a logged set can carry besides its weight and reps: warm (a warm-up, true or absent), rpe (1 to 10 in halves, or
+ * absent) and counted (on a warm-up without an id: its card counted it before it was marked, so unmarking it gives the
+ * count back). They aren't part of any key, so changing one never needs a tombstone. */
+var SET_MARKS=["warm","rpe","counted"];
 /* An exercise's superset is a group id, with the time it was set. Taking it out of a group leaves null and the time. */
 var EXERCISE=/^log\.[^.]+\.exercises\.\*$/;
 function copyFields(from,to,keys){ keys.forEach(function(k){ if(own(from,k)) to[k]=from[k]; else delete to[k]; }); }
@@ -313,6 +314,7 @@ var RECORD={
     if("id" in x&&!hasId(x)) delete x.id; // an unreadable id: the set keeps its legacy key
     if("warm" in x&&x.warm!==true) delete x.warm;
     if("rpe" in x&&!isRpe(x.rpe)) delete x.rpe;
+    if("counted" in x&&!(x.counted===true&&x.warm===true)) delete x.counted;
     return fixNumbers(x,["wt","reps"]);
   },
   runs:function(x){
@@ -679,8 +681,22 @@ function importBackup(current,file){
       if(hasId(x)&&now!==undefined&&!same(x,now)) x.rev=Math.max(at,editedAt(now)+1);
     });
   }
+  /* A set without an id merges field by field, except its marks, which go by edit time: where they differ, the file's
+   * copy is stamped as the newest edit. A card's count is a number of its own, so it follows a warm-up mark first. */
+  function fileMarksWin(){
+    var cur=index(keyed(mine.lifts,liftKey));
+    keyed(theirs.lifts,liftKey).forEach(function(e){
+      var x=e.x, now=cur[e.k];
+      if(hasId(x)||now===undefined||SET_MARKS.every(function(m){ return x[m]===now[m]; })) return;
+      x.rev=Math.max(at,editedAt(now)+1);
+      var by=(now.counted&&!x.warm?1:0)-(x.counted&&!now.warm?1:0), day=own(mine.log,x.d)?mine.log[x.d]:null;
+      var card=((day&&day.exercises)||[]).filter(function(y){ return exerciseKey(y)===x.lift.toLowerCase(); })[0];
+      if(by&&card) card.done=Math.max(0,(num(card.done)||0)+by);
+    });
+  }
   Object.keys(LISTS).forEach(function(path){ revive(path,theirs[path]); });
   fileWins(mine.lifts,theirs.lifts,liftKey);
+  fileMarksWin();
   Object.keys(theirs.food).forEach(function(day){ revive("food."+day,theirs.food[day]); fileWins(mine.food[day],theirs.food[day],foodKey); });
   Object.keys(theirs.log).forEach(function(day){ revive("log."+day+".exercises",theirs.log[day]&&theirs.log[day].exercises); });
   var doc=clone(mergeDocs(null,mine,theirs,false));

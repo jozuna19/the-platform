@@ -4,8 +4,8 @@
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { finishedWorkout, sheet, store, toastMessage, today, viewing } from "../src/data/app";
-import { postingOn } from "../src/domain/stravaPost";
+import { boot, finishedWorkout, pullStrava, sheet, store, toastMessage, today, viewing } from "../src/data/app";
+import { HOLD_MS, postingOn } from "../src/domain/stravaPost";
 import { toggleSuperset } from "../src/domain/supersets";
 import { logSet, setsOn } from "../src/domain/training";
 import { Toast } from "../src/ui/kit";
@@ -56,8 +56,10 @@ describe("warm-up and RPE", () => {
     act(() => label("Set 1 weight").focus());
     const row = all(".set[data-editing]")[0];
     tap(label("Set 1 is a warm-up", row));
-    choose(label("Set 1 RPE", row), "6");
-    type(label("Set 1 weight", row), "45");
+    expect(saved()[0]).toEqual([70, 8, true, null]); // each mark is saved as it is tapped, and the row stays open
+    choose(label("Warm-up 1 RPE", row), "6");
+    expect(saved()[0]).toEqual([70, 8, true, 6]);
+    type(label("Warm-up 1 weight", row), "45");
     tap(button("save", row));
     expect(saved()).toEqual([[45, 8, true, 6], [75, 8, false, null]]);
     expect([rows(), $(".count", cardOf()).textContent]).toEqual([["W1", "1"], "1/3"]);
@@ -66,12 +68,55 @@ describe("warm-up and RPE", () => {
     tap(button("Undo"));
     expect(saved()).toEqual([[45, 8, true, 6], [75, 8, false, null]]);
   });
-  test("cancel drops a mark he tapped", () => {
-    log(70, 8);
+  /* a tap as iOS does it: the field loses focus during the press, and the button never gets it */
+  const press = (b: HTMLElement) => act(() => {
+    vi.advanceTimersByTime(1000);
+    b.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    (document.activeElement as HTMLElement).blur();
+    b.click();
+  });
+  test("iPhone: a mark is saved by the tap itself, with what was typed before it", () => {
+    log(70, 8); log(75, 8);
     act(() => label("Set 1 weight").focus());
-    tap(label("Set 1 is a warm-up"));
-    tap(button("cancel"));
-    expect(saved()).toEqual([[70, 8, false, null]]);
+    type(label("Set 1 weight"), "45");
+    press(label("Set 1 is a warm-up"));
+    expect(saved()).toEqual([[45, 8, true, null], [75, 8, false, null]]);
+    expect([rows(), $(".count", cardOf()).textContent]).toEqual([["W1", "1"], "1/3"]);
+    press(label("Warm-up 1 is a warm-up")); // and off again
+    expect([saved()[0], $(".count", cardOf()).textContent]).toEqual([[45, 8, false, null], "2/3"]);
+    press(button("cancel")); // nothing is left to cancel
+    expect(saved()).toEqual([[45, 8, false, null], [75, 8, false, null]]);
+    expect($("[data-editing]")).toBeNull();
+  });
+  test("a mark tapped next to a value that can't be a set: the mark is saved, the value isn't", () => {
+    log(70, 8);
+    act(() => label("Set 1 reps").focus());
+    type(label("Set 1 reps"), "0");
+    press(label("Set 1 is a warm-up"));
+    expect([saved(), (label("Warm-up 1 reps") as HTMLInputElement).value]).toEqual([[[70, 8, true, null]], "0"]);
+  });
+  test("a set without an id: marked and unmarked by touch, the card's count follows", () => {
+    act(() => store.update((db) => {
+      db.lifts.push({ lift: NAME, wt: 70, reps: 8, d: TUE, ts: 1 });
+      db.log[TUE] = { kind: "push", exercises: [{ name: NAME, scheme: "3 × 8", target: 3, done: 1 }] };
+    }));
+    act(() => label("Set 1 weight").focus());
+    press(label("Set 1 is a warm-up"));
+    expect([rows(), $(".count", cardOf()).textContent]).toEqual([["W1"], "0/3"]);
+    act(() => label("Warm-up 1 weight").focus());
+    press(label("Warm-up 1 is a warm-up"));
+    expect([rows(), $(".count", cardOf()).textContent, saved()]).toEqual([["1"], "1/3", [[70, 8, false, null]]]);
+  });
+  test("undo set removes a warm-up from the Strength log, and only says so when a set went", () => {
+    type(label("Lift name"), NAME); type(label("Weight"), "40"); type(label("Reps"), "10");
+    tap(label("This set is a warm-up"));
+    tap(label("Save lift"));
+    expect(rows()).toEqual(["W1"]);
+    tap(button("undo set", cardOf()));
+    expect([saved(), $(".toast").textContent, button("undo set", cardOf())]).toEqual([[], "Set removed", undefined]);
+    act(() => store.update((db) => { db.log[TUE] = { kind: "push", exercises: [{ name: NAME, scheme: "3 × 8", target: 3, done: 1 }] }; }));
+    tap(button("undo set", cardOf()));
+    expect([$(".toast").textContent, $(".count", cardOf()).textContent]).toEqual(["Last set unchecked", "0/3"]);
   });
   test("Strength log: shown on the row, editable there, no PR for a warm-up; its form takes them too", () => {
     log(70, 8, { rpe: 9 }); log(100, 1, { warm: true });
@@ -172,11 +217,15 @@ describe("posting to Strava", () => {
   const asked: { url: string; body: any }[] = [];
   const box = () => $('input[type="checkbox"]') as HTMLInputElement;
   const flip = () => act(() => { box().checked = !box().checked; box().dispatchEvent(new Event("change", { bubbles: true })); });
+  let answers: Record<string, unknown> = {}; // by path; anything else fails
   beforeEach(async () => {
     asked.length = 0;
+    answers = {};
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       asked.push({ url, body: init.body ? JSON.parse(init.body as string) : null });
       if (url.endsWith("/state")) return new Response(init.method === "PUT" ? "{}" : JSON.stringify(store.db));
+      const known = Object.keys(answers).find((k) => url.includes(k));
+      if (known) return new Response(JSON.stringify(answers[known]));
       return new Response("{}", { status: 500 });
     });
     window.fetch = globalThis.fetch;
@@ -191,37 +240,77 @@ describe("posting to Strava", () => {
     expect([box().checked, postingOn(store.db)]).toEqual([false, false]);
     expect(button("Re-authorize Strava")).toBeUndefined();
   });
-  test("on without the permission: says nothing is posted, and asks Strava for it", async () => {
+  test("without the permission the switch stays off, however often it is tapped, and he is asked for it", async () => {
     strava(false);
     show([SettingsSheet]);
-    flip();
-    expect(postingOn(store.db)).toBe(true);
-    expect($('[role="alert"]').textContent).toContain("nothing is posted yet");
+    for (let i = 0; i < 2; i++) {
+      flip();
+      expect([box().checked, postingOn(store.db)]).toEqual([false, false]);
+    }
+    expect($('[role="alert"]').textContent).toContain("so this stays off");
     await act(async () => { button("Re-authorize Strava").click(); await vi.advanceTimersByTimeAsync(10); });
     expect(asked.find((x) => x.url.endsWith("/strava/connect"))!.body).toEqual({ write: true });
-    strava(true);
-    expect(button("Re-authorize Strava")).toBeUndefined();
+    strava(true); // the permission alone doesn't turn it on
+    expect([button("Re-authorize Strava"), box().checked, postingOn(store.db)]).toEqual([undefined, false, false]);
+    flip();
+    expect([box().checked, postingOn(store.db)]).toEqual([true, true]);
     flip();
     expect(postingOn(store.db)).toBe(false);
   });
-  test("Finish without the permission: the workout is saved, he is asked, and nothing is posted", async () => {
-    strava(false);
-    show([Train], [SettingsSheet]);
+  test("the permission is found gone on a pull: the switch goes off and he is asked", async () => {
+    strava(true);
+    show([SettingsSheet]);
     flip();
-    tap(button("LOG SET", cardOf()));
-    await act(async () => { button("Finish workout").click(); await vi.advanceTimersByTimeAsync(2000); });
-    expect(store.db.log[TUE].finished).toBe(true);
-    expect($(".toast").textContent).toBe("Logged. Strava needs permissionRe-authorize");
-    expect(asked.some((x) => x.url.includes("/strava/post"))).toBe(false);
+    answers["/strava/activities"] = { connected: true, acts: [], fetchedAt: 2, canPost: false };
+    await act(async () => { await pullStrava(); });
+    expect([box().checked, postingOn(store.db), $(".toast").textContent]).toEqual([false, false, "Strava posting is off. It needs permissionRe-authorize"]);
   });
-  test("with both, Finish posts in the background; a failure shows nothing and keeps the workout", async () => {
+  test("back from Strava after asking for the permission: granted, he still turns it on himself; refused, he is asked again", async () => {
+    show([SettingsSheet]);
+    for (const canPost of [true, false]) {
+      answers["/strava/activities"] = { connected: true, acts: [], fetchedAt: 2, canPost };
+      localStorage.setItem("platform.stravaWrite", "1");
+      history.replaceState({}, "", "?strava=connected");
+      await act(async () => { boot(); await vi.advanceTimersByTimeAsync(100); });
+      expect(postingOn(store.db)).toBe(false);
+      expect($(".toast").textContent).toBe(canPost ? "Strava can post nowTurn on" : "Strava can't post yetRe-authorize");
+      if (canPost) { tap(button("Turn on")); expect([postingOn(store.db), box().checked]).toEqual([true, true]); flip(); }
+    }
+  });
+  const finish = (ms: number) => act(async () => { button("Finish workout").click(); await vi.advanceTimersByTimeAsync(ms); });
+  const posts = () => asked.filter((x) => x.url.endsWith("/strava/post")).map((x) => x.body.key);
+  test("with both, Finish posts in the background after the wait; a failure shows nothing and keeps the workout", async () => {
     strava(true);
     show([Train], [SettingsSheet]);
     flip();
     tap(button("LOG SET", cardOf()));
-    await act(async () => { button("Finish workout").click(); await vi.advanceTimersByTimeAsync(2000); });
-    expect(asked.filter((x) => x.url.endsWith("/strava/post")).map((x) => x.body.key)).toEqual(["lift:" + TUE]);
-    expect([$(".toast").textContent, store.status, store.db.log[TUE].finished]).toEqual(["Workout logged", "ok", true]);
+    await finish(2000);
+    expect([posts(), $(".toast").textContent]).toEqual([[], "Workout logged"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(HOLD_MS); });
+    expect(posts()).toEqual(["lift:" + TUE]);
+    expect([$(".toast").textContent, store.status, store.db.log[TUE].finished]).toEqual(["", "ok", true]);
+  });
+  test("reopened during the wait: nothing is posted", async () => {
+    strava(true);
+    show([Train], [SettingsSheet]);
+    flip();
+    tap(button("LOG SET", cardOf()));
+    await finish(60_000);
+    await act(async () => { button("Workout finished · reopen").click(); await vi.advanceTimersByTimeAsync(HOLD_MS * 2); });
+    expect(posts()).toEqual([]);
+  });
+  test("the summary card: the finished workout's numbers without its warm-ups, and where the post stands", async () => {
+    strava(true);
+    show([Train], [SettingsSheet]);
+    flip();
+    log(40, 10, { warm: true }); log(70, 8); log(70, 7);
+    expect($(".summary")).toBeNull();
+    await finish(2000);
+    const stats = () => all(".summary .stat").map((x) => x.textContent);
+    expect([stats(), $(".summary .tag").textContent]).toEqual([["1exercise", "2sets", "1,050lb total"], "Posts in about 10 min"]);
+    expect($(".summary .kv").textContent).toBe(NAME + ": 70 lb × 8, 7");
+    act(() => store.setStrava({ ...store.strava, acts: [{ id: 1, name: "Push workout", type: "WeightTraining", date: TUE, mi: 0, min: 20, paceSec: null as never, elevFt: 0 }] }));
+    expect([stats()[1], $(".summary .tag").textContent]).toEqual(["2sets", "On Strava"]);
   });
   test("with the setting off, Finish sends nothing to Strava", async () => {
     strava(true);

@@ -9,12 +9,13 @@ import {
   addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
 import { isBarbellLift, plateLoad } from "../domain/plates";
+import { liftCard } from "../domain/stravaPost";
 import { clearSuperset, trainBlocks } from "../domain/supersets";
 import type { Exercise, Lift } from "../data/types";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
-import { Bar, Card, Stepper } from "../ui/kit";
+import { Bar, Card, Stat, Stepper } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
 import { DeleteSet, MarkFields, RpeTag, useSetEdit } from "./loggedSet";
 import { StrengthTrends } from "./strengthTrend";
@@ -60,6 +61,9 @@ function LoggedRow({ rec, n, name, unit }: { rec: Lift; n: number; name: string;
     </li>
   );
 }
+
+/* what "undo set" did */
+const UNDONE = { removed: "Set removed", unchecked: "Last set unchecked", nothing: "Nothing to undo" };
 
 /* tag: its place in a superset, "A1" */
 function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exercise; day: string; selected: boolean; onSelect: () => void; tag?: string; canGroup: boolean }) {
@@ -114,9 +118,10 @@ function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exer
         ? <p class="cue muted small" data-kind="none">{cue.text}</p>
         : <p class="cue" data-kind={cue.kind}><b>{cue.text}</b>{cue.detail && <small class="mono">{cue.detail}</small>}</p>)}
 
+      {/* one list, so a row that becomes a warm-up (or stops being one) moves, still open, instead of being rebuilt */}
       <ol class="sets">
-        {warmups.map((rec, i) => <LoggedRow key={"w" + setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />)}
-        {Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
+        {[...warmups.map((rec, i) => <LoggedRow key={rec.id || "w" + setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />),
+        ...Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
           const done = i < ex.done, rec = records[i], plan = prefill(db, ex, day, i);
           if (done && rec) return <LoggedRow key={setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />;
           return (
@@ -126,7 +131,7 @@ function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exer
               {done && <Icon name="check" size={13} stroke={3} />}
             </li>
           );
-        })}
+        })]}
       </ol>
 
       {!complete && (
@@ -140,7 +145,7 @@ function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exer
       )}
 
       <footer>
-        {(ex.done > 0 || warmups.length > 0) && <button class="link" onClick={() => { undoSet(store, day, ex.name); toast("Set removed"); }}><Icon name="undo" size={13} /> undo set</button>}
+        {(ex.done > 0 || warmups.length > 0) && <button class="link" onClick={() => toast(UNDONE[undoSet(store, day, ex.name) || "nothing"])}><Icon name="undo" size={13} /> undo set</button>}
         {complete && <button class="link" onClick={() => addExtraSet()}><Icon name="plus" size={13} /> add set</button>}
         {canGroup && <button class="link" aria-label={"Superset " + ex.name} onClick={() => openSheet("superset", { day, name: ex.name })}>superset</button>}
         {selected && <span class="muted small">{musclesFor(ex.name).primary.map((m) => MUSCLE_NAMES[m]).join(" · ")}</span>}
@@ -187,6 +192,27 @@ export function PriorityVolume({ day }: { day: string }) {
         })}
       </ul>
       <p class="muted small">Sets / weekly target. A direct set counts 1, a set where the muscle assists counts 0.5.</p>
+    </Card>
+  );
+}
+
+const POST_STATE = { posted: "On Strava", ready: "Ready to post", held: "Posts in about 10 min" };
+/* what a finished workout came to, as it is on Strava or about to be: the same numbers as the post's description */
+function WorkoutSummary({ day, now }: { day: string; now: string }) {
+  const store = useStore();
+  const card = liftCard(store.db, store.strava, day, now, Date.now());
+  if (!card) return null;
+  const { state, summary: s } = card;
+  return (
+    <Card title="Workout summary" class="summary" right={<span class="tag">{POST_STATE[state]}</span>}>
+      <b>{s.name}</b>
+      <div class="stats three">
+        <Stat v={s.exercises} l={s.exercises === 1 ? "exercise" : "exercises"} />
+        <Stat v={s.sets} l={s.sets === 1 ? "set" : "sets"} />
+        <Stat v={s.volume ? s.volume.toLocaleString("en-US") : "—"} l="lb total" />
+      </div>
+      <ul class="kv">{s.lines.map((x) => <li key={x}>{x}</li>)}</ul>
+      <p class="muted small">Warm-ups aren't counted.{state === "held" ? " Reopen the workout to cancel the post." : state === "posted" ? " Changes you make now stay in the app." : ""}</p>
     </Card>
   );
 }
@@ -352,6 +378,7 @@ export function Train() {
                 {session.finished ? "Workout finished · reopen" : "Finish workout"}
               </button>
             )}
+            <WorkoutSummary day={day} now={now} />
           </>
         )}
         <PriorityVolume day={day} />

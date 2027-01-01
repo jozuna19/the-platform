@@ -31,8 +31,8 @@ import { dayInNewYork, HEALTH_KEY, HealthStore } from "./health.js";
 import {
   COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, NO_DASHES, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem,
 } from "./prompts.js";
-import { APP_HEADER, REV_HEADER, StateStore, stateFallback } from "./state.js";
-import { canPost, canPostNow, PostLedger, postSession, READ_SCOPE, readSession, STRAVA_ACTS, STRAVA_KEY, STRAVA_TOKEN_URL, stravaToken, WRITE_SCOPE } from "./strava.js";
+import { APP_HEADER, REV_HEADER, stateRequest, StateStore } from "./state.js";
+import { canPost, canPostNow, PostLedger, postingOn, postSession, READ_SCOPE, readSession, STRAVA_ACTS, STRAVA_KEY, STRAVA_TOKEN_URL, stravaToken, WRITE_SCOPE } from "./strava.js";
 import { CHAT_TOOLS, isClientTool, LEGACY_NOTE, LEGACY_RESULT, LEGACY_TOOLS } from "./tools.js";
 
 export { HealthStore, PostLedger, StateStore };
@@ -218,18 +218,6 @@ async function stravaDetail(env, id) {
 }
 // What Rocky gets when he asks for a run's detail (no raw streams, they are for charts).
 function detailForCoach(x) { if (!x) return null; const c = { ...x }; delete c.streams; return c; }
-
-/* /state, one writer at a time with a revision check (state.js) */
-const stateRequest = (env, method, headers, body) => (env.STATE_STORE
-  ? env.STATE_STORE.get(env.STATE_STORE.idFromName("john")).fetch("https://state-store/", { method, headers, body })
-  : stateFallback(new Request("https://state-store/", { method, headers, body }), env));
-/* Is posting to Strava on in the synced settings? The cloud copy has the say, so a device that missed him turning it
- * off can't post. */
-async function postingOn(env) {
-  const r = await stateRequest(env, "GET"), doc = await r.json();
-  const s = doc && doc.settings && doc.settings.stravaPost;
-  return !!s && s.on === true;
-}
 
 function athleteOf(t) {
   const a = (t && t.athlete) || null;

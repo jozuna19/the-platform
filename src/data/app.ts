@@ -4,10 +4,10 @@ import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
 import { joinUndos, undoChanges, type Undo } from "../domain/changes";
 import { coachKey, todayPayload } from "../domain/coach";
-import { postingOn } from "../domain/stravaPost";
+import { HOLD_MS, postingOn } from "../domain/stravaPost";
 import { createPwa } from "./pwa";
 import { createStore } from "./store";
-import { createStravaPoster, needsStravaAuth } from "./stravaPoster";
+import { canPostToStrava, createStravaPoster, dropPostingWithoutPermission, setStravaPosting } from "./stravaPoster";
 import { applyThemeMeta } from "../ui/themeMeta";
 import { createWakeLock } from "../ui/wakeLock";
 
@@ -130,34 +130,53 @@ export async function pullStrava(force = false) {
   const j = await store.api("/strava/activities?days=400" + (force ? "&force=1" : ""), undefined, "GET");
   if (!j) return;
   store.setStrava({ connected: !!j.connected, acts: j.acts || [], fetchedAt: j.fetchedAt || Date.now(), athlete: j.athlete || null, canPost: !!j.canPost });
+  if (dropPostingWithoutPermission(store)) askStravaAuth("Strava posting is off. It needs permission");
   void refreshCoachCard();
   void postSessions();
 }
-/* write: also ask Strava for permission to post, which is asked whenever posting is on */
+/* set while he is on Strava's screen for the permission to post, so the app can pick up there when he is back */
+const ASKED_KEY = "platform.stravaWrite";
+/* write: also ask Strava for permission to post */
 export async function connectStrava(write = postingOn(store.db)) {
   if (!store.connected()) return toast("Connect cloud sync first");
   const j = await store.api<{ url?: string }>("/strava/connect", write ? { write: true } : undefined);
-  if (j?.url) location.href = j.url;
-  else toast("Couldn't start the Strava connection");
+  if (!j?.url) return toast("Couldn't start the Strava connection");
+  try { if (write) localStorage.setItem(ASKED_KEY, "1"); else localStorage.removeItem(ASKED_KEY); } catch { /* private mode */ }
+  location.href = j.url;
+}
+/* Back from Strava. If he went there for the permission to post, the setting is still off: he turns it on, here or in
+ * Settings. */
+async function stravaConnected() {
+  let asked = false;
+  try { asked = localStorage.getItem(ASKED_KEY) === "1"; localStorage.removeItem(ASKED_KEY); } catch { /* private mode */ }
+  toast("Strava connected");
+  goTab("run");
+  await pullStrava(true);
+  if (!asked || postingOn(store.db) || !store.strava.fetchedAt) return;
+  if (canPostToStrava(store)) toast("Strava can post now", { label: "Turn on", run: () => { if (setStravaPosting(store, true)) toast("Posting to Strava is on"); } });
+  else askStravaAuth("Strava can't post yet");
 }
 export async function disconnectStrava() {
   if (!confirm("Disconnect Strava? The plan will stop checking itself off.")) return;
   if (!(await store.api("/strava/disconnect"))) return toast("Couldn't reach the backend");
   store.setStrava({ acts: [], fetchedAt: Date.now(), connected: false, athlete: null, canPost: false });
+  dropPostingWithoutPermission(store);
   toast("Strava disconnected");
 }
 
 /* ---------- posting to Strava (off unless he turns it on) ---------- */
 const askStravaAuth = (text: string) => toast(text, { label: "Re-authorize", run: () => void connectStrava(true) });
 export const postSessions = createStravaPoster(store, {
-  posted: () => toast("Posted to Strava"),
-  refused: () => askStravaAuth("Strava needs permission"),
+  posted: () => { toast("Posted to Strava"); void pullStrava(); },
+  refused: () => { dropPostingWithoutPermission(store); askStravaAuth("Strava posting is off. It needs permission"); },
   onError: (e) => console.error(e),
 });
-/* Finish was tapped. The workout is saved already, and nothing waits for this. */
+/* Finish was tapped. The workout is saved already, and nothing waits for this. It is posted once HOLD_MS has passed
+ * without him reopening it; if the app is closed by then, the next time it opens. */
 export function finishedWorkout() {
-  if (needsStravaAuth(store)) askStravaAuth("Logged. Strava needs permission");
-  void store.syncNow().then(postSessions);
+  if (!postingOn(store.db)) return;
+  void store.syncNow();
+  window.setTimeout(() => void postSessions(), HOLD_MS + 1000);
 }
 
 export function syncAll() {
@@ -193,7 +212,7 @@ export function boot() {
   const result = new URLSearchParams(location.search).get("strava");
   if (result) {
     history.replaceState({}, "", location.pathname);
-    if (result === "connected") { toast("Strava connected"); goTab("run"); void pullStrava(true).then(() => { if (needsStravaAuth(store)) askStravaAuth("Strava can't post yet"); }); }
+    if (result === "connected") void stravaConnected();
     else toast("Strava connection failed. Try again from settings.");
   }
 }

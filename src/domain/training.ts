@@ -201,8 +201,8 @@ export interface SetMarks { warm?: boolean; rpe?: number | null }
 /* the RPE choices, hardest first: 10, 9.5, ... 1 */
 export const RPES = Array.from({ length: 19 }, (_, i) => 10 - i / 2);
 const marked = (x: Lift, warm: boolean, rpe: number | null): Lift => {
-  const { warm: _w, rpe: _r, ...set } = x;
-  return { ...set, ...(warm ? { warm: true as const } : {}), ...(rpe !== null && RPES.includes(rpe) ? { rpe } : {}) };
+  const { warm: _w, rpe: _r, counted, ...set } = x;
+  return { ...set, ...(warm ? { warm: true as const, ...(counted ? { counted } : {}) } : {}), ...(rpe !== null && RPES.includes(rpe) ? { rpe } : {}) };
 };
 
 /* A set logged without a card (the Strength log). Not tied to a card, so it has no id. */
@@ -236,19 +236,25 @@ export function logSet(store: Store, k: string, name: string, wt: number, reps: 
   return { pr: !marks.warm && best !== null && wt > best };
 }
 
-/* Removes the last set this exercise's card logged on this day, a warm-up included: exactly that lift (it carries
- * the set id logSet gave it), never one logged from the Strength log or by the coach. An untagged lift can't be tied
- * to the card, so for older checkmarks only the count drops and every lift stays. */
-export function undoSet(store: Store, k: string, name: string) {
-  const ex = findExercise(store.db.log[k]?.exercises || [], name);
-  if (!ex) return;
-  const tracked = setsOn(store.db, ex.name, k).filter((x) => x.id);
+/* Takes back the last set on this exercise's card: the last one the card logged (it carries the set id logSet gave it),
+ * or the last warm-up it shows, wherever that was logged. A working set from the Strength log or the coach has no id and
+ * can't be tied to the card, so for older checkmarks only the count drops and every lift stays.
+ * "removed": a set is gone. "unchecked": only a checkmark is. null: there was nothing to undo. */
+export function undoSet(store: Store, k: string, name: string): "removed" | "unchecked" | null {
+  const day = store.db.log[k], own = findExercise(day?.exercises || [], name);
+  const ex = own || findExercise(sessionFor(store.db, k).exercises, name); // a draft's card can show a warm-up too
+  if (!ex) return null;
+  const sets = setsOn(store.db, ex.name, k), counted = loggedSets(store.db, k, ex);
+  // a warm-up without an id waits its turn behind a checked-off set that came after it
+  const tracked = sets.filter((x, i) => x.id || (x.warm && !sets.slice(i + 1).some((y) => !y.id && counted.includes(y))));
   const record = tracked[tracked.length - 1];
-  if (record?.warm) { store.remove("lifts", (db) => db.lifts, record); return; }
-  if (ex.done < 1) return;
-  uncount(store.db.log[k], ex);
-  if (record) store.remove("lifts", (db) => db.lifts, record);
-  else store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
+  const remove = () => (store.remove("lifts", (db) => db.lifts, record) ? "removed" : null);
+  if (record?.warm) return remove();
+  if (!own || own.done < 1) return null;
+  uncount(day, own);
+  if (record) return remove();
+  store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
+  return "unchecked";
 }
 
 /* One set less on a card. A set logged past the program had raised the target; taking one away brings it back
@@ -339,8 +345,10 @@ export function editSet(store: Store, record: Lift, wt: number, reps: number, ma
   else if (cur.wt !== wt || cur.reps !== reps) Sync.forget(db, "lifts", list, i);
   next.rev = store.stamp() + 1;
   list.splice(i, 1, next);
-  if (ex && next.warm && counted) takeOne(ex);
-  else if (ex && !next.warm && next.id) {
+  if (ex && next.warm && counted) {
+    takeOne(ex);
+    if (!next.id) next.counted = true; // nothing else ties it to the card once the mark comes off
+  } else if (ex && !next.warm && (next.id || cur.counted)) {
     ex.done += 1;
     ex.target = Math.max(ex.target, ex.done);
   }

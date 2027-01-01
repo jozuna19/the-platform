@@ -6,9 +6,12 @@
  * without it. Replies and errors never carry a token or Strava's own response text.
  *
  * A workout is posted once. Each has a key ("lift:2027-01-05"), and PostLedger, a Durable Object, handles one request
- * at a time and remembers every key that went out. A try that ended without an answer may still have reached Strava, so
- * before the next one the activity is looked for there first.
+ * at a time and remembers every key that went out. Without that binding nothing is posted: KV can't keep two isolates
+ * from sending the same workout. A try that ended without an answer may still have reached Strava, so before the next one
+ * the activity is looked for there first. A lift is also left alone when Strava already has a strength activity that day.
  */
+
+import { stateRequest } from "./state.js";
 
 export const STRAVA_KEY = "strava:john"; // OAuth tokens (access/refresh/expires_at) and the granted scope
 export const STRAVA_ACTS = "strava:acts"; // short-lived cache of normalized activities
@@ -53,6 +56,16 @@ async function dropWrite(env, used) {
   await env.PLATFORM_STATE.put(STRAVA_KEY, JSON.stringify({ ...t, scope: scopes(t).filter((s) => s !== WRITE_SCOPE).join(",") }));
 }
 
+/* Is posting to Strava on in the synced settings? The cloud copy has the say, so a device that missed him turning it
+ * off can't post. */
+export async function postingOn(env) {
+  const r = await stateRequest(env, "GET");
+  if (!r.ok) throw new Error("state read " + r.status);
+  const doc = await r.json();
+  const s = doc && doc.settings && doc.settings.stravaPost;
+  return !!s && s.on === true;
+}
+
 /* the session in a request body, checked field by field, or null */
 export function readSession(b) {
   const isText = (x, max) => typeof x === "string" && x.trim() !== "" && x.length <= max;
@@ -66,14 +79,22 @@ export function readSession(b) {
   return { key: b.key, sport: b.sport, name: b.name, description: b.description, start: b.start, elapsed: b.elapsed, meters: b.meters };
 }
 
-/* the activity an unanswered try may have left on Strava, by its start time and name */
-async function findPosted(t, prev) {
-  const at = Date.parse(prev.start + "Z") / 1000, day = 86400;
-  const r = await fetch(API + "/athlete/activities?" + new URLSearchParams({ after: String(at - day), before: String(at + day), per_page: "100" }),
+/* a strength session, as a watch or another app uploads it (the same test as isStrengthAct in src/domain/stravaPost.ts) */
+const isStrength = (a) => {
+  const type = String(a.sport_type || a.type || "").toLowerCase();
+  return type === "weighttraining" || (type === "workout" && /strength|weight|lift/i.test(String(a.name || "")));
+};
+/* What Strava already has for this session: what an unanswered try (`prev`) left there, by its start time and name, or
+ * for a lift any strength activity that day. */
+async function findOnStrava(t, s, prev) {
+  const at = Date.parse(s.start + "Z") / 1000, span = 2 * 86400; // wide enough for the whole local day in any time zone
+  const r = await fetch(API + "/athlete/activities?" + new URLSearchParams({ after: String(at - span), before: String(at + span), per_page: "100" }),
     { headers: { Authorization: "Bearer " + t.access_token }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!r.ok) throw new Error("strava list " + r.status);
   const list = await r.json();
-  return (Array.isArray(list) ? list : []).find((a) => a.name === prev.name && String(a.start_date_local || "").slice(0, 16) === prev.start.slice(0, 16)) || null;
+  const local = (a, n) => String(a.start_date_local || "").slice(0, n);
+  return (Array.isArray(list) ? list : []).find((a) => (prev && a.name === prev.name && local(a, 16) === prev.start.slice(0, 16))
+    || (s.sport === "WeightTraining" && isStrength(a) && local(a, 10) === s.start.slice(0, 10))) || null;
 }
 
 /* `ledger`: get, put, delete by key. Call it for one request at a time. */
@@ -89,8 +110,8 @@ export async function postOnce(ledger, env, s, now = Date.now()) {
     await ledger.put(s.key, { done: true, id, at: now });
     await env.PLATFORM_STATE.delete(STRAVA_ACTS).catch(() => {}); // so the app sees it on its next pull
   };
-  if (prev) {
-    const found = await findPosted(t, prev); // throws when Strava can't say: then nothing is sent
+  if (prev || s.sport === "WeightTraining") {
+    const found = await findOnStrava(t, s, prev); // throws when Strava can't say: then nothing is sent
     if (found) { await done(found.id); return { ok: true, duplicate: true, id: found.id }; }
   }
   await ledger.put(s.key, { start: s.start, name: s.name, at: now }); // before sending: a crash must not look like "never sent"
@@ -99,6 +120,12 @@ export async function postOnce(ledger, env, s, now = Date.now()) {
     elapsed_time: String(s.elapsed), description: s.description,
   });
   if (s.meters) form.set("distance", String(s.meters));
+  // the last thing before sending: he may have turned posting off while this waited its turn
+  const on = await postingOn(env).catch(() => null);
+  if (!on) {
+    await (prev ? ledger.put(s.key, prev) : ledger.delete(s.key)); // this try never left
+    return no(on === null ? "failed" : "off");
+  }
   let r;
   try {
     r = await fetch(API + "/activities", {
@@ -137,22 +164,12 @@ export class PostLedger {
   }
 }
 
-/* without the POST_LEDGER binding: the same, with the record in KV, one request at a time in this isolate */
-const queues = new WeakMap();
-function kvPost(env, s) {
-  const kv = env.PLATFORM_STATE, at = (k) => "strava:post:" + k;
-  const ledger = {
-    get: async (k) => { const v = await kv.get(at(k)); return v ? JSON.parse(v) : undefined; },
-    put: (k, v) => kv.put(at(k), JSON.stringify(v)),
-    delete: (k) => kv.delete(at(k)),
-  };
-  const run = (queues.get(kv) || Promise.resolve()).then(() => answer(ledger, env, s));
-  queues.set(kv, run.catch(() => {}));
-  return run;
-}
-
+/* closed without the POST_LEDGER binding: nothing else can promise a workout goes out once */
 export async function postSession(env, s) {
-  if (!env.POST_LEDGER) return kvPost(env, s);
+  if (!env.POST_LEDGER) {
+    console.error("strava post refused: no POST_LEDGER binding");
+    return { ok: false, reason: "unavailable" };
+  }
   const r = await env.POST_LEDGER.get(env.POST_LEDGER.idFromName("john")).fetch("https://post-ledger/", { method: "POST", body: JSON.stringify(s) });
   return r.json();
 }

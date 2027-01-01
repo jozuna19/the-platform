@@ -75,8 +75,9 @@ export interface DayLog {
 }
 /* id is set on sets logged from a workout card, so undo and edits touch exactly that set and it merges as one
  * set on every device. rev: when it was last edited, or put back by Undo. warm: a warm-up, which counts toward nothing
- * (sets done, volume, bests, progression). rpe: how hard it was, 1 to 10 in halves. */
-export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string; warm?: true; rpe?: number }
+ * (sets done, volume, bests, progression). rpe: how hard it was, 1 to 10 in halves. counted: on a warm-up without an
+ * id, its card counted it as a set before it was marked, so unmarking it puts the count back. */
+export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string; warm?: true; rpe?: number; counted?: true }
 export interface ManualRun { mi: number; t: string; d: string; ts?: number }
 export interface Weight { d: string; v: number }
 /* Daily Stack manual habits for one day. Each habit carries when it was last tapped, so an uncheck on one
