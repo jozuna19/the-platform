@@ -54,7 +54,8 @@ function parse(s: string | null): any {
  * Every write to the cloud is read, merge, write (see sync.js). */
 export function createStore(env: StoreEnv) {
   const { storage } = env;
-  let db: Doc = Sync.normalize(parse(storage.getItem(KEY)));
+  let lastRaw: string | null = storage.getItem(KEY); // this device's copy as this tab last read or wrote it
+  let db: Doc = Sync.normalize(parse(lastRaw));
   let base: { url: string; doc: Doc } | null = parse(storage.getItem(BASEKEY));
   /* the generated run plan follows the weekly split; a plan built from older run-day picks is rebuilt.
    * Done before boot is taken, so the merge never reads the migration as an edit of his. */
@@ -96,14 +97,38 @@ export function createStore(env: StoreEnv) {
     storageError = next;
     emit();
   }
+  /* Another tab of the app writes the same copy. What it saved since this tab last read or wrote is merged in, the
+   * way a cloud copy is, with the version both started from as the base. True when there was something. */
+  function absorb(): boolean {
+    let raw: string | null = null;
+    try { raw = storage.getItem(KEY) ?? null; } catch { return false; }
+    if (raw === null || raw === lastRaw) return false;
+    const other = parse(raw);
+    if (!Sync.isDoc(other) || !other.meta) return false;
+    const shared = parse(lastRaw);
+    db = Sync.reconcile(shared ? Sync.normalize(shared) : null, db, other, null).doc;
+    lastRaw = raw;
+    if (migrateRunPlanToSplit(db, todayKey())) db.meta.updated = Sync.stamp(db);
+    return true;
+  }
+  /* The cloud copy another tab last saw, once what it saved is in here. With an older base, its values would look like
+   * edits made in this tab, and could undo what another device saved after them. */
+  function absorbBase(url: string) {
+    let other: typeof base = null;
+    try { other = parse(storage.getItem(BASEKEY)); } catch { return; }
+    if (other?.url !== url || !other.doc?.meta) return;
+    if (!base || base.url !== url || other.doc.meta.updated > (base.doc.meta?.updated || 0)) base = other;
+  }
   /* Writes the document to this device. A full or blocked storage is reported, never swallowed:
    * the data is still in memory and in the cloud copy, but it would not survive a reload. */
-  function localSave() {
+  function localSave(merge = true) {
+    if (merge) absorb();
     const json = JSON.stringify(db);
-    try { storage.setItem(KEY, json); setStorageError(null); return; } catch { /* try again without the base copy */ }
+    try { storage.setItem(KEY, json); lastRaw = json; setStorageError(null); return; } catch { /* try again without the base copy */ }
     try {
       storage.removeItem(BASEKEY); // the data beats the base copy
       storage.setItem(KEY, json);
+      lastRaw = json;
       setStorageError(null);
     } catch (e) {
       env.onError?.(e);
@@ -186,6 +211,8 @@ export function createStore(env: StoreEnv) {
       let { remote, rev: cloudRev } = await pull();
       for (let attempt = 0; ; attempt++) {
         if (!current()) return; // the new settings run their own sync
+        if (absorb()) { localSave(); emit(); }
+        absorbBase(url);
         const out = Sync.reconcile(base && base.url === url ? base.doc : null, db, remote, boot);
         const merged = out.doc.meta.updated; // adopt may refit the plan on top, which the cloud doesn't have yet
         adopt(out.doc);
@@ -352,7 +379,7 @@ export function createStore(env: StoreEnv) {
       synced = false;
       acked = -1;
       try { storage.removeItem(BASEKEY); } catch { /* ignore */ }
-      localSave();
+      localSave(false); // over whatever another tab saved
       emit();
     },
     /* Adds a backup to what is here; never removes. */

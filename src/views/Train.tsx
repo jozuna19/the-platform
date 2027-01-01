@@ -6,7 +6,7 @@ import { planFor, planLabel } from "../domain/run";
 import {
   bestWeight, DOUBLE_TAP_MS, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logLoose, logSet, warmupsOn,
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
-  addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
+  addExercise, badSetText, fmtSets, priorityVolume, progressionCue, readSet, undoSet,
 } from "../domain/training";
 import { isBarbellLift, plateLoad } from "../domain/plates";
 import { liftCard } from "../domain/stravaPost";
@@ -88,8 +88,9 @@ function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exer
     const now = Date.now();
     if (now - lastTap.current < DOUBLE_TAP_MS) return; // a double tap logs one set
     lastTap.current = now;
-    const { pr, ignored } = logSet(store, day, ex.name, wt, reps, now, { warm, rpe });
-    if (ignored) return;
+    const { pr, ignored, invalid } = logSet(store, day, ex.name, wt, reps, now, { warm, rpe });
+    if (invalid) toast(badSetText(unit));
+    if (ignored || invalid) return;
     setDraft({});
     setLocked(Date.now());
     try { navigator.vibrate?.(30); } catch { /* unsupported */ }
@@ -157,7 +158,7 @@ function ExerciseCard({ ex, day, selected, onSelect, tag, canGroup }: { ex: Exer
     const now = Date.now();
     if (now - lastTap.current < DOUBLE_TAP_MS) return;
     lastTap.current = now;
-    logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now);
+    if (logSet(store, day, ex.name, wt || records[records.length - 1]?.wt || 0, reps, now).invalid) toast(badSetText(unit));
   }
 }
 
@@ -270,8 +271,11 @@ function History({ day, focus }: { day: string; focus?: string }) {
       <StrengthTrends focus={focus} />
       <form onSubmit={(e) => {
         e.preventDefault();
-        const lift = f.lift.trim(), wt = parseFloat(f.wt), reps = parseInt(f.reps, 10);
-        if (!lift || isNaN(wt) || isNaN(reps)) return;
+        const lift = f.lift.trim();
+        if (!lift || !f.wt.trim() || !f.reps.trim()) return;
+        const typed = readSet(f.wt, f.reps);
+        if (!typed) { toast(badSetText()); return; }
+        const { wt, reps } = typed;
         const { pr } = logLoose(store, day, lift, wt, reps, { warm: f.warm, rpe: f.rpe });
         setF(blank);
         if (pr) showFlash("PR · " + lift + " " + wt + " lb");

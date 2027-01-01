@@ -10,7 +10,7 @@ import { addDays, fromIso, niceDate } from "./dates";
 import { stepGoal, targetsFor } from "./food";
 import { DOW_NAMES, findDay, findRemovedDay, isActiveDay, kindInfo, liftDays, splitDay, WEEK_ORDER } from "./program";
 import {
-  allPlan, clearedRun, curZones, DIST_M, distMi, fitBasis, goalRace, hms, isDist, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
+  allPlan, changedRace, clearedRun, curZones, DIST_M, distMi, fitBasis, followRaces, goalRace, hms, isDist, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate, resultDate,
   RUN_TYPE, runFitness, setRun, shiftRun, stepTxt, zoneTxt,
 } from "./run";
 import { allItems, liftEdit, liftKey, plannedKind, prefill, prefillText, PRIORITY, schemeTarget, sessionFor } from "./training";
@@ -205,9 +205,9 @@ function rebuild(db: Doc, c: Extract<Change, { op: "rebuild" }>, strava: Strava,
   if (x.resultDist || x.resultTime) {
     const m = DIST_M[String(x.resultDist)], sec = m ? parseRaceTime(String(x.resultTime), m / 1609.34) : null;
     if (!m || !sec) return refuse("A new result needs a distance (" + Object.keys(DIST_M).join(", ") + ") and a time.");
-    p.ref = { m, sec, label: x.resultDist + " in " + x.resultTime, dist: x.resultDist, manual: true, date: today };
+    p.ref = { m, sec, label: x.resultDist + " in " + x.resultTime, dist: x.resultDist, manual: true, date: resultDate(p, String(x.resultDist), sec, today) };
   }
-  if (!regenerate(db, strava, today)) refuse("There is no race ahead to build a plan to.");
+  if (!regenerate(db, strava, today, { weeklyMi: x.weeklyMi != null, longMi: x.longMi != null })) refuse("There is no race ahead to build a plan to.");
 }
 
 /* The changes, applied to a copy of the document. Nothing is saved. */
@@ -215,7 +215,7 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
   const next = { ...db } as Doc;
   for (const f of [...MAPS, ...WHOLE, "settings"] as const) (next as any)[f] = clone(db[f]);
   const ts = Sync.stamp(db);
-  let week = false, rebuilt = false;
+  let week = false, rebuilt = false, races = false;
   const splitChanges = () => {
     if (week) return;
     week = true;
@@ -262,12 +262,14 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
           if (!known && !c.change?.d) refuse("There is no race called \"" + c.name + "\". A new race needs a date.");
           if (c.change?.d !== undefined && !isDate(c.change.d)) refuse("Dates have to look like 2027-01-08.");
           if (c.change?.dist !== undefined && c.change.dist !== known?.dist && !isDist(c.change.dist)) refuse("A distance has to look like 10K, 13.1 mi or half marathon.");
-          next.races[c.name] = c.change === null ? { removed: true } : { ...(next.races[c.name] || {}), ...c.change };
+          next.races[c.name] = changedRace(next, c.name, c.change);
+          races = true;
           break;
         }
         default: refuse("That change isn't supported.");
       }
     }
+    if (races && !rebuilt) followRaces(next, strava, today, goalRace(db, today)); // the race days in the plan move with the calendar
     if (week) {
       const long = WEEK_ORDER.filter((d) => next.split[d].run === "long");
       if (long.length > 1) refuse("The week can hold one long run. " + long.map((d) => DOW_NAMES[d]).join(" and ") + " are both set to long, so change one of them too.");
@@ -448,7 +450,8 @@ export function undoChanges(store: Store, u: Undo): { ok: true } | { ok: false; 
       if (p.field === "programs") value = { ...(value ?? { ...(clone(p.after) as object), removed: true }), ts };
       else if (p.field === "split") value = { ...value, ts };
       else if (p.field === "liftPlan") value = value ? { ...value, ts } : { cleared: true, ts }; // dated, so an old copy elsewhere can't bring it back
-      else if (isRun(p)) value = value && !value.cleared ? { ...value, ts } : clearedRun(db, p.key!, ts); // the same
+      else if (p.field === "races" && (p.after as Partial<Race> | null)?.removed) value = { ...value, removed: false }; // a missing mark wouldn't take it off in a merge
+      else if (isRun(p)) value =value && !value.cleared ? { ...value, ts } : clearedRun(db, p.key!, ts); // the same
       write(db, p.field, p.key, value === undefined ? null : value);
     }
     if (u.suggestion) answerSuggestion(db, u.suggestion, "open");

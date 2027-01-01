@@ -138,8 +138,14 @@ export function goalRace(db: Doc, today: string, name = db.runProfile?.goalRace)
 export function editRace(store: Store, name: string, change: Partial<Race> | null) {
   store.update((db) => {
     db.races ||= {};
-    db.races[name] = change === null ? { removed: true } : { ...(db.races[name] || {}), ...change };
+    db.races[name] = changedRace(db, name, change);
   });
+}
+/* What the calendar stores for a race after a change; null removes it. Adding a removed race back writes removed: false:
+ * dropping the mark instead would let another device's copy put it back in a merge. */
+export function changedRace(db: Doc, name: string, change: Partial<Race> | null): Partial<Race> {
+  const cur = db.races?.[name];
+  return change === null ? { removed: true } : { ...(cur || {}), ...change, ...(cur?.removed ? { removed: false } : {}) };
 }
 
 /* ---------- plan ---------- */
@@ -433,6 +439,8 @@ export function paceFor(p: PlannedRun | null, z: Zones | null) {
 
 /* ---------- generator ---------- */
 const r05 = (x: number) => Math.max(2, Math.round(x * 2) / 2);
+/* the longest long run a plan for this goal race builds to */
+const peakLongFor = (prof: RunProfile, gMi: number) => prof.peakLong || (gMi >= 20 ? 20 : gMi >= 13 ? 12 : Math.max(6, Math.round(gMi * 1.2)));
 export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProfile): PlannedRun[] {
   const goal = goalRace(db, today, prof.goalRace);
   if (!goal) return [];
@@ -442,9 +450,10 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
   const gMi = raceMi(goal), isM = gMi >= 20;
   // run days come from the stored weekly split, never from the profile's old day picks
   const roles = new Map(splitRunDays(db).map((x) => [x.dow, x.role]));
-  const ramp = prof.push ? 1.12 : 1.08, peakLong = prof.peakLong || (isM ? 20 : gMi >= 13 ? 12 : Math.max(6, Math.round(gMi * 1.2)));
+  const ramp = prof.push ? 1.12 : 1.08, peakLong = peakLongFor(prof, gMi);
   const ws = mondayOf(today), nWeeks = Math.ceil((gapDays(today, goal.d) + ((dowOf(today) + 6) % 7) + 1) / 7);
   let vol = Math.max(8, prof.weeklyMi || 12), longMi = Math.max(4, prof.longMi || 5);
+  let reached = Math.min(peakLong, longMi); // the longest run so far: the taper comes down from this, not from a peak he never got to
   const plan: PlannedRun[] = [], qCycle = ["cruise", "k800", "tempo", "k1000", "hmpace"];
   let qi = 0;
   const z = curZones(db, strava, today);
@@ -455,8 +464,8 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
     let phase = toGoal === 0 ? "Race week" : toGoal <= tapW ? "Taper" : toGoal <= tapW + 2 ? "Peak" : "";
     let target = toGoal === 0 ? vol * 0.45 : toGoal <= tapW ? vol * (toGoal === 1 ? 0.6 : 0.8) : cut ? vol * 0.8 : vol;
     const lng = toGoal === 0 ? 0 : isM
-      ? toGoal === 1 ? Math.round(peakLong * 0.6) : toGoal === 2 ? Math.round(peakLong * 0.8) : cut ? Math.max(6, Math.round(longMi * 0.7)) : longMi
-      : toGoal === 1 ? Math.min(7, longMi) : cut ? Math.max(4, longMi - 2) : longMi;
+      ? toGoal === 1 ? Math.round(reached * 0.6) : toGoal === 2 ? Math.round(reached * 0.8) : cut ? Math.max(6, Math.round(longMi * 0.7)) : longMi
+      : toGoal === 1 ? Math.min(7, reached) : cut ? Math.max(4, longMi - 2) : longMi;
     if (isM && lng) target = Math.max(target, lng * 1.8); // long run ≈ 55% of the week, not 90%
     const lvl = Math.min(3, Math.floor(w / 2));
     const wkRaces = Object.keys(races).filter((k) => k >= wStart && k <= wEnd);
@@ -485,6 +494,7 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
       else if (after) { s.type = "easy"; s.mi = bigRace ? 2.5 : 3; s.note = "recovery jog, very easy"; }
       else if (role === "long" && !bigRace && lng) {
         s.type = "long"; s.mi = lng;
+        reached = Math.max(reached, Math.min(peakLong, lng));
         const gpm = toGoal <= tapW + 2 && toGoal >= 2 && lng >= 9 ? (isM ? Math.min(8, Math.round(lng * 0.4)) : 2) : 0;
         if (isM && lng >= 18 && !gpm) s.note = "easy, practice race-day fueling (gel every 45 min)";
         else s.note = gpm ? "last " + gpm + " mi at goal " + goalLabel(gMi).toLowerCase() + " pace" : isM && lng >= 12 ? "easy, fuel every 45 min" : "";
@@ -509,7 +519,7 @@ export function genRunPlan(db: Doc, strava: Strava, today: string, prof: RunProf
       if (s.steps) s.steps = [{ k: "easy", mi: s.mi - 0.3, z: "E" }, { k: "strides", n: 6 }];
     }
     for (const { dow: _dow, ...s } of slots) plan.push({ note: "", ...s } as PlannedRun);
-    wkRaces.forEach((k) => { const m = raceMi(races[k]); if (m >= 9) longMi = Math.max(longMi, m - 1); });
+    wkRaces.forEach((k) => { const m = raceMi(races[k]); if (m >= 9) { longMi = Math.max(longMi, m - 1); reached = Math.max(reached, Math.min(peakLong, m)); } });
     if (!cut && toGoal > tapW) { vol *= ramp; longMi = Math.min(peakLong, longMi + (isM ? 2 : prof.push ? 1.5 : 1)); }
   }
   return plan;
@@ -567,10 +577,13 @@ export function refitPlan(db: Doc, strava: Strava, today: string): PlannedRun[] 
       const p = s.role === "easy" ? left[0] : undefined;
       if (p) put(s, p, { ...p, type: "easy", mi: Math.min(p.mi, Math.max(4, Math.round(longest * 0.6))), note: "", steps: null });
     }
-    // a run day the week didn't have before gets that day's run from a fresh plan. A day can also be open
-    // because its run is already behind him this week, so the week never gains more than it is short.
-    let short = roles.length - gen.filter((p) => inWeek(p.d) && p.type !== "race").length;
-    for (const s of slots) { const p = freshOn.get(s.d); if (p && short-- > 0) out.push({ ...p, phase: phase ?? p.phase }); }
+    // a run day still without one gets that day's run from a fresh plan (an easy run stays when there is none). A day can
+    // also be open because its run is already behind him this week, so the week never gains more than it is short.
+    let short = roles.length - out.filter((p) => inWeek(p.d) && p.type !== "race").length;
+    for (const s of slots) {
+      const p = freshOn.get(s.d) ?? left.find((x) => x.type !== "long" && !isQuality(x.type));
+      if (p && short-- > 0) { out.push({ ...p, d: s.d, phase: phase ?? p.phase }); if (left.includes(p)) left.splice(left.indexOf(p), 1); }
+    }
   }
   return out.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
 }
@@ -588,24 +601,108 @@ export function migrateRunPlanToSplit(db: Doc, today: string, strava: Strava = E
   return true;
 }
 
-/* regenerate from the profile; edits to past days are kept */
-export function rebuildRunPlan(store: Store, today: string) {
-  const n = regenerate(store.db, store.strava, today);
+/* Which of the profile's two mileage numbers he gave for this build. The others come from where his training is now. */
+export interface Given { weeklyMi?: boolean; longMi?: boolean }
+const AS_GIVEN: Given = { weeklyMi: true, longMi: true };
+/* What he is running now: his last weeks on Strava. Without Strava, the weeks behind him in the plan he has; else what
+ * the plan was last built on. */
+export interface Load { weeklyMi: number; longMi: number; from: "strava" | "plan" | "profile" | "none" }
+export function currentLoad(db: Doc, strava: Strava, today: string): Load {
+  const { weeklyMi, longMi } = stravaDefaults(strava, today), p = db.runProfile;
+  if (strava.acts.some((a) => isRunAct(a) && a.date >= addDays(today, -28))) return { weeklyMi, longMi, from: "strava" };
+  if (!p) return { weeklyMi, longMi, from: "none" };
+  const saved: Load = { weeklyMi: p.weeklyMi, longMi: p.longMi, from: "profile" };
+  if (strava.connected && strava.fetchedAt) return saved; // Strava answered, and he hasn't run: planned miles aren't run miles
+  const start = genStart(db), monday = mondayOf(today);
+  const weeks = start == null ? [] : [1, 2, 3, 4].map((i) => addDays(monday, -7 * i)).filter((d) => d >= start);
+  if (!weeks.length) return saved;
+  const behind = allPlan(db).filter((q) => q.d >= weeks[weeks.length - 1] && q.d < monday).map((q) => q.mi);
+  const half = (x: number) => Math.round(x * 2) / 2;
+  return { weeklyMi: Math.max(p.weeklyMi, half(behind.reduce((a, x) => a + x, 0) / weeks.length)), longMi: Math.max(p.longMi, half(Math.min(26, Math.max(0, ...behind)))), from: "plan" };
+}
+/* The profile a plan built again starts from. Partway through a plan that is the week he is in, as planned, while that is
+ * no big step from what he is running (2 miles on the long run, a fifth on the week), so the build goes on. */
+function startFrom(db: Doc, today: string, prof: RunProfile, load: Load, given: Given): RunProfile {
+  const monday = mondayOf(today), goal = goalRace(db, today, prof.goalRace);
+  const week = db.genPlan?.length ? allPlan(db).filter((p) => p.type !== "race" && p.d >= monday && p.d <= addDays(monday, 6)) : [];
+  const between = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+  const long = between(Math.max(0, ...week.filter((p) => p.type === "long").map((p) => p.mi)), load.longMi, load.longMi + 2);
+  return {
+    ...prof,
+    weeklyMi: given.weeklyMi ? prof.weeklyMi : between(week.reduce((a, p) => a + p.mi, 0), load.weeklyMi, load.weeklyMi * 1.2),
+    longMi: given.longMi ? prof.longMi : goal ? Math.min(long, peakLongFor(prof, distMi(goal.dist))) : long,
+  };
+}
+/* A typed race result keeps the day it was entered while it is the same result: dated today again, it would count as newer
+ * than the races he has run since. */
+export const resultDate = (was: RunProfile | null | undefined, dist: string, sec: number, today: string): string =>
+  was?.ref?.manual && was.ref.dist === dist && Math.round(was.ref.sec) === Math.round(sec) ? was.ref.date || was.created || today : today;
+
+/* Builds the coming plan again from the profile. Past runs, and edits to past days, are kept. */
+export function rebuildRunPlan(store: Store, today: string, given: Given = AS_GIVEN) {
+  const n = regenerate(store.db, store.strava, today, given);
   if (store.db.runProfile) store.save();
   return n;
 }
-/* the same, on a document, without saving */
-export function regenerate(db: Doc, strava: Strava, today: string) {
-  if (!db.runProfile) return 0;
+/* The same, on a document, without saving. Returns how many runs were built. What he has behind him stays: the plan up to
+ * today, and today's run once it is done. keepEdits: his changes to coming runs stay too. */
+export function regenerate(db: Doc, strava: Strava, today: string, given: Given = AS_GIVEN, keepEdits = false) {
+  const prof = db.runProfile;
+  if (!prof) return 0;
   alignProfileToSplit(db);
-  db.genPlan = genRunPlan(db, strava, today, db.runProfile);
-  const ts = Sync.stamp(db);
-  for (const d of Object.keys(db.runPlan || {})) if (d >= today && runEdit(db, d)) db.runPlan[d] = clearedRun(db, d, ts);
-  // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and a red
-  // recovery can be asked about again for the new plan
-  if (db.readyApplied?.[today]) db.readyApplied[today] = null;
-  db.runProfile.builtAt = Date.now();
-  return db.genPlan.length;
+  let start = prof;
+  if (!given.weeklyMi || !given.longMi) {
+    const load = currentLoad(db, strava, today);
+    start = startFrom(db, today, prof, load, given);
+    if (!given.weeklyMi) prof.weeklyMi = load.weeklyMi;
+    if (!given.longMi) prof.longMi = load.longMi;
+  }
+  const now = planFor(db, today), from = now && planDone(strava, now) ? addDays(today, 1) : today; // the first day that is planned again
+  const fresh = genRunPlan(db, strava, today, start).filter((p) => p.d >= from);
+  db.genPlan = [...(db.genPlan || []).filter((p) => p.d < from), ...fresh];
+  if (!keepEdits) {
+    const ts = Sync.stamp(db);
+    for (const d of Object.keys(db.runPlan || {})) if (d >= from && runEdit(db, d)) db.runPlan[d] = clearedRun(db, d, ts);
+    // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and a red
+    // recovery can be asked about again for the new plan
+    if (from === today && db.readyApplied?.[today]) db.readyApplied[today] = null;
+  }
+  prof.builtAt = Date.now();
+  return fresh.length;
+}
+/* After the race calendar changed: the plan's coming race days follow it. `was` is the goal race before the change.
+ * A new date, distance or race for the goal builds the coming weeks again, from where his training is. Another race only
+ * changes its own week and the runs next to it. Past runs and the runs he edited stay, except on a new race day. */
+export function followRaces(db: Doc, strava: Strava, today: string, was: Race | null) {
+  const gen = db.genPlan || [], prof = db.runProfile, all = racesAll(db), goal = goalRace(db, today);
+  if (!gen.some((p) => p.d >= today)) return;
+  const samePlace = (a: Race, b: Race) => a.d === b.d && distMi(a.dist) === distMi(b.dist);
+  if (was && all.some((r) => r.name === was.name && r.done && samePlace(r, was))) return; // only marked as run
+  const planned = gen.filter((p) => p.type === "race" && p.d >= today), last = goal?.d ?? gen[gen.length - 1].d;
+  const ahead = all.filter((r) => !r.done && r.d >= today && r.d <= last);
+  const moved = new Set([
+    ...planned.filter((p) => { const r = all.find((x) => x.d === p.d); return !r || (!r.done && (r.name !== p.note || distMi(r.dist) !== p.mi)); }).map((p) => p.d),
+    ...ahead.filter((r) => !planned.some((p) => p.d === r.d)).map((r) => r.d),
+  ]);
+  const ts = Sync.stamp(db), edits = Object.keys(db.runPlan || {}).filter((d) => {
+    const o = d >= today ? runEdit(db, d) : null;
+    return !!o && moved.has(d) && (ahead.some((r) => r.d === d) || (!o.removed && o.type === "race"));
+  });
+  if (prof && goal && was && (was.name !== goal.name || !samePlace(was, goal))) {
+    if (distMi(was.dist) !== distMi(goal.dist)) prof.goalSec = null; // a time for another distance
+    regenerate(db, strava, today, {}, true);
+  } else if (moved.size) {
+    const fresh = prof && goal ? genRunPlan(db, strava, today, startFrom(db, today, prof, currentLoad(db, strava, today), {})) : [];
+    const near = (d: string) => fresh.length > 0 && [...moved].some((r) => [-1, 0, 1].some((i) => mondayOf(addDays(r, i)) === mondayOf(d)));
+    const now = planFor(db, today), from = now && planDone(strava, now) ? addDays(today, 1) : today;
+    const raceOn = (d: string) => ahead.some((r) => r.d === d);
+    const kept = gen.filter((p) => p.d < from || (p.type === "race" ? !moved.has(p.d) : !raceOn(p.d) && (!near(p.d) || !!runEdit(db, p.d))));
+    const days = new Set(kept.map((p) => p.d));
+    const races: PlannedRun[] = ahead.map((r) => fresh.find((p) => p.d === r.d) ?? { d: r.d, type: "race", mi: distMi(r.dist), note: r.name, phase: "Tune-up races" });
+    db.genPlan = [...kept, ...races.filter((p) => p.d >= from && !days.has(p.d)), ...fresh.filter((p) => p.type !== "race" && p.d >= from && near(p.d) && !days.has(p.d))]
+      .sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+  }
+  for (const d of edits) db.runPlan[d] = clearedRun(db, d, ts);
 }
 export function stravaDefaults(strava: Strava, today: string) {
   const acts = strava.acts.filter(isRunAct);
@@ -665,7 +762,7 @@ export const HARD: Partial<Record<RunType, boolean>> = { tempo: true, interval: 
 export function swapToEasy(store: Store, today: string, note: string) {
   const p = planFor(store.db, today);
   if (!p) return;
-  (store.db.readyApplied ||= {})[today] = { from: { type: p.type, mi: p.mi, note: p.note }, ts: Date.now() };
+  (store.db.readyApplied ||= {})[today] = { from: { type: p.type, mi: p.mi, note: p.note, steps: copySteps(p.steps) }, ts: Date.now() };
   editPlan(store, today, { type: "easy", mi: Math.min(p.mi, 3), note });
 }
 export function undoSwap(store: Store, today: string) {

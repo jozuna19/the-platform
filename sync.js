@@ -163,6 +163,8 @@ function laterSuperset(a,b){
 
 /* a value that carries no information, such as a default filled in while drawing a screen */
 function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x)&&!x.length); }
+/* except this one: a race only has removed: false once he put it back */
+var RACE_BACK=/^races\..+\.removed$/;
 
 /* Device clocks drift, so never stamp earlier than anything already seen. */
 function stamp(db){ return Math.max(Date.now(),((db.meta&&db.meta.updated)||0)+1); }
@@ -447,7 +449,25 @@ function isDeleted(deleted,path,k,x){
     var old=deleted[path+"|"+legacyLiftKey(x)+"#0"];
     if(old!==undefined&&!(at>=old)) at=old;
   }
-  return at!==undefined&&at>=(isObj(x)?Math.max(num(x.rev)||0,num(x.ts)||0):0);
+  return outlived(at,x);
+}
+function outlived(at,x){ return at!==undefined&&at>=(isObj(x)?Math.max(num(x.rev)||0,num(x.ts)||0):0); }
+/* An older build deletes food by its [ts, name, amt, cal], never by its id, and numbers equal entries across the whole
+ * day. The entries left here are numbered the same way: those without an id first, then the ones both copies hold, then
+ * the rest. Returns the entries such a delete doesn't reach. */
+function withoutOldFoodDeletes(deleted,path,entries,inBoth){
+  if(!FOOD_DAY.test(path)) return entries;
+  var n=Object.create(null), gone=Object.create(null);
+  entries.forEach(function(e){ if(!hasId(e.x)){ var k=legacyFoodKey(e.x); n[k]=(n[k]||0)+1; } });
+  [true,false].forEach(function(shared){
+    entries.forEach(function(e){
+      if(!hasId(e.x)||inBoth(e.k)!==shared) return;
+      var k=legacyFoodKey(e.x), i=n[k]||0;
+      n[k]=i+1;
+      if(outlived(deleted[path+"|"+k+"#"+i],e.x)) gone[e.k]=true;
+    });
+  });
+  return entries.filter(function(e){ return !gone[e.k]; });
 }
 
 /* Call before removing list[i], so the delete reaches the cloud and other devices. */
@@ -459,7 +479,9 @@ function forget(db,path,list,i){
     retireLegacyKey(db,path,list,i); // so an older build drops it too
     copies=1; // one record per id (oneCopyPerId)
   }
-  db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
+  var at=db.meta.deleted[path+"|"+k+"#"+(copies-1)]=stamp(db);
+  // food with an id and the same values isn't what was deleted, so it has to outlive this (withoutOldFoodDeletes)
+  if(FOOD_DAY.test(path)&&!hasId(list[i])) list.forEach(function(x){ if(hasId(x)&&legacyFoodKey(x)===k) x.rev=at+1; });
 }
 
 /* Call when a set without an id is deleted and a checkmark went with it, then or when it was marked as a warm-up. Its
@@ -507,7 +529,7 @@ function merge(base,mine,theirs,path,ctx){
     return both;
   }
   if(same(mine,theirs)) return mine;
-  if(base===undefined){ if(isBlank(mine)!==isBlank(theirs)) return isBlank(mine)?theirs:mine; }
+  if(base===undefined){ if(isBlank(mine)!==isBlank(theirs)&&!RACE_BACK.test(path)) return isBlank(mine)?theirs:mine; }
   else if(same(mine,base)) return theirs;
   else if(same(theirs,base)) return mine;
   return ctx.preferMine?mine:theirs;
@@ -533,6 +555,7 @@ function mergeList(base,mine,theirs,path,key,ctx){
     var x=merge(b[e.k],mi[e.k],ti[e.k],path+".*",ctx);
     if(!isDeleted(ctx.deleted,path,e.k,x)) kept.push({k:e.k,x:x});
   });
+  kept=withoutOldFoodDeletes(ctx.deleted,path,kept,function(k){ return k in mi&&k in ti; });
   if(FOOD_DAY.test(path)) kept=dropOldBuildTwins(kept,path,ctx);
   var out=kept.map(function(e){ return e.x; });
   if(path==="chat"){
@@ -683,8 +706,28 @@ function countSets(doc,base,mine,theirs,ctx){
   });
 }
 
+/* The tombstones of a backup that only mark the old version of an entry it still holds: editing a food or a set without
+ * an id changes its key. Without them that old version, if it is here, would stay next to the edited one. Food: the
+ * edit took the id derived from the old key, or an older build gave it the next rev. Sets: the same time logged. */
+function editedAway(d){
+  var out={}, sets=Object.create(null);
+  d.lifts.forEach(function(x){ var o=hasId(x)?null:setOrigin(x.d,x.lift,x.ts); if(o) sets[o]=true; });
+  Object.keys(d.meta.deleted).forEach(function(t){
+    var bar=t.indexOf("|"), path=t.slice(0,bar), rest=t.slice(bar+1), at=d.meta.deleted[t], k, edited=false;
+    if(rest.charAt(0)!=="["||!(path==="lifts"||FOOD_DAY.test(path))) return;
+    try{ k=JSON.parse(rest.slice(0,rest.lastIndexOf("#"))); }catch(e){ return; }
+    if(path==="lifts") edited=str(k[0])&&str(k[1])&&sets[setOrigin(k[0],k[1],k[4])]===true;
+    else edited=(d.food[path.slice(5)]||[]).some(function(x){
+      return hasId(x)?x.id===derivedId(rest):!!num(k[0])&&num(x.ts)===num(k[0])&&num(x.rev)===at+1;
+    });
+    if(edited) out[t]=at;
+  });
+  return out;
+}
+
 function mergeDocs(base,mine,theirs,preferMine,restoring){
-  var deleted=tombstones(mine.meta.deleted,theirs.meta.deleted);
+  // a backup's deletes are about its own copy: they never remove anything that is here
+  var deleted=tombstones(mine.meta.deleted,restoring===true?editedAway(theirs):theirs.meta.deleted);
   var ctx={preferMine:preferMine,deleted:deleted,restoring:restoring===true};
   var doc=clone(merge(base||undefined,mine,theirs,"",ctx)); // a copy: countSets must not change its inputs
   keepCards(doc,mine,theirs,ctx);
@@ -744,10 +787,20 @@ function reconcile(base,local,remote,boot){
 }
 
 /* Restoring a backup adds to what is here and never removes. The file wins where both have a value,
- * and records deleted since the backup come back. */
+ * and records deleted since the backup come back. What was deleted in the backup's copy stays here. */
 function importBackup(current,file){
   var mine=normalize(clone(current)), theirs=normalize(clone(file));
-  var at=stamp(mine), deleted=mine.meta.deleted;
+  var at=stamp(mine), deleted=mine.meta.deleted, old=editedAway(theirs);
+  Object.keys(old).forEach(function(t){ at=Math.max(at,old[t]+1); });
+  // nor does a race or a lift day the file says was removed hide one that is here
+  Object.keys(theirs.races).forEach(function(k){
+    var now=own(mine.races,k)?mine.races[k]:null;
+    if(isObj(theirs.races[k])&&theirs.races[k].removed===true&&isObj(now)&&now.removed!==true) delete theirs.races[k];
+  });
+  Object.keys(theirs.programs).forEach(function(k){
+    var now=own(mine.programs,k)?mine.programs[k]:null;
+    if(theirs.programs[k].removed===true&&isObj(now)&&now.removed!==true&&num(now.ts)>0) delete theirs.programs[k];
+  });
   /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync. So does
    * a run edit or a lift adjustment. One the file only says was taken back stays out of the merge, where its time
    * could beat one made here: restoring never removes. */
@@ -759,7 +812,9 @@ function importBackup(current,file){
     });
   });
   function revive(path,list){
-    keyed(list,listKey(path)).forEach(function(e){ if(isObj(e.x)&&isDeleted(deleted,path,e.k,e.x)) e.x.rev=at; });
+    var all=keyed(list,listKey(path)), left=all.filter(function(e){ return !(isObj(e.x)&&isDeleted(deleted,path,e.k,e.x)); });
+    left=withoutOldFoodDeletes(deleted,path,left,function(){ return true; });
+    all.forEach(function(e){ if(isObj(e.x)&&left.indexOf(e)<0) e.x.rev=at; });
   }
   /* An id-bearing food or set merges whole, by edit time, so a current copy edited after the backup would beat
    * the file. Where the file's copy differs, it is stamped as the newest edit: it wins here, and keeps

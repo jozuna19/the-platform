@@ -78,27 +78,39 @@ export function AiFoodSheet({ day }: { day: string }) {
   const [listening, setListening] = useState(false);
   const [state, setState] = useState<{ status: "idle" | "loading" | "empty" | "error" } | { status: "items"; items: any[] }>({ status: "idle" });
   const mic = useRef<Dictation | null>(null);
-  useEffect(() => () => mic.current?.abort(), []);
+  const latest = useMemo(createLatest, []), asked = useRef("");
+  useEffect(() => () => { mic.current?.abort(); latest.cancel(); }, []);
+  /* typed or spoken: other words than the ones looked up make that result, or the lookup still running, stale */
+  const describe = (next: string) => {
+    setText(next);
+    if (next.trim() === asked.current) return;
+    asked.current = "";
+    latest.cancel();
+    setState({ status: "idle" });
+  };
 
   const speak = () => {
     if (listening) return mic.current?.stop();
     const base = text ? text + " " : "";
-    mic.current = dictate({ onText: (t) => setText(base + t), onEnd: () => setListening(false), onBlocked: () => toast("Mic blocked. Allow microphone access in Settings.") });
+    mic.current = dictate({ onText: (t) => describe(base + t), onEnd: () => setListening(false), onBlocked: () => toast("Mic blocked. Allow microphone access in Settings.") });
     setListening(!!mic.current);
   };
   const parse = async () => {
     if (!store.connected()) return toast("Connect cloud sync first");
     if (!text.trim()) return;
-    mic.current?.stop();
+    mic.current?.abort(); // what is on screen is what gets looked up, so nothing more is heard
+    const token = latest.start();
+    asked.current = text.trim();
     setState({ status: "loading" });
-    const j = await store.api<{ items?: any[] }>("/ai/parse", { text: text.trim() });
+    const j = await store.api<{ items?: any[] }>("/ai/parse", { text: asked.current });
+    if (!latest.isCurrent(token)) return; // he changed the words meanwhile
     setState(!j ? { status: "error" } : j.items?.length ? { status: "items", items: j.items } : { status: "empty" });
   };
 
   return (
     <Sheet title="Talk or type what you ate">
       <div class="dictate">
-        <textarea rows={3} aria-label="What you ate" placeholder="e.g. 8 oz chicken, a cup of rice, half a cup of black beans" value={text} onInput={(e) => setText(value(e))} />
+        <textarea rows={3} aria-label="What you ate" placeholder="e.g. 8 oz chicken, a cup of rice, half a cup of black beans" value={text} onInput={(e) => describe(value(e))} />
         {Recognition && <button type="button" class="iconbtn" aria-label={listening ? "Stop listening" : "Speak"} aria-pressed={listening} onClick={speak}><Icon name="mic" /></button>}
       </div>
       <p class="muted small">{listening ? "Listening. Tap the mic again to stop." : Recognition ? "Tap the mic and speak." : "Tip: use the mic on your keyboard to say it out loud."}</p>

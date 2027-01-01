@@ -150,12 +150,14 @@ export function toChanges(db: Doc, tool: string, input: any): Request {
 
 const lineText = (x: Line) => x.label + ": " + (x.from ? x.from + " → " : "") + x.to;
 export const linesText = (lines: Line[]) => lines.map(lineText).join("; ");
-/* the same changes proposed in the same week are the same suggestion, on any device */
-function suggestionId(changes: Change[], today: string) {
+/* 32-bit FNV-1a of a value's JSON */
+export function fingerprint(x: unknown): string {
   let h = 2166136261;
-  for (const c of JSON.stringify(changes)) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
-  return "coach:" + h.toString(36) + ":" + mondayOf(today);
+  for (const c of JSON.stringify(x)) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  return h.toString(36);
 }
+/* the same changes proposed in the same week are the same suggestion, on any device */
+const suggestionId = (changes: Change[], today: string) => "coach:" + fingerprint(changes) + ":" + mondayOf(today);
 
 /* Runs one plan tool. Suggests by default; applies only with apply_now: true. */
 export function planAction(store: Store, today: string, tool: string, input: any): ActionResult {
