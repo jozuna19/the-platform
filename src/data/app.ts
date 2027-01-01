@@ -2,6 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
+import { joinUndos, undoChanges, type Undo } from "../domain/changes";
 import { autoDowngrade } from "../domain/run";
 import { coachKey, todayPayload } from "../domain/coach";
 import { createPwa } from "./pwa";
@@ -49,6 +50,23 @@ export const flash = atom<string | null>(null);
 export function showFlash(text: string) {
   flash.set(text);
   window.setTimeout(() => flash.set(null), 2400);
+}
+
+/* the last plan change, while it can still be taken back with one tap */
+export const UNDO_MS = 60000;
+export const undoable = atom<Undo | null>(null);
+export function offerUndo(list: Undo[]) {
+  if (!list.length) return;
+  const undo = joinUndos(list);
+  undoable.set(undo);
+  window.setTimeout(() => { if (undoable.get() === undo) undoable.set(null); }, UNDO_MS);
+}
+export function takeBack() {
+  const undo = undoable.get();
+  if (!undo) return;
+  undoable.set(null);
+  const r = undoChanges(store, undo);
+  toast(r.ok ? "Undone" : r.error);
 }
 
 export function goTab(next: Tab) {

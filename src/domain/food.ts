@@ -1,14 +1,16 @@
 import type { Doc, Food, Health, Macros, MealSlot, PlannedRun, SavedMeal, Targets } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
-import { addDays, dowOf } from "./dates";
-import { chosenKind, DAY_KINDS } from "./training";
+import { addDays } from "./dates";
+import { chosenKind, suggestedKind } from "./training";
 
 export const DEFAULT_TARGETS: { train: Targets; rest: Targets } = {
   train: { cal: 2400, p: 200, c: 240, f: 70, fib: 30 },
   rest: { cal: 2400, p: 200, c: 240, f: 70, fib: 30 },
 };
 export const STEP_GOAL = 10000;
+/* his daily step goal: the one he or the coach set, else 10,000 */
+export const stepGoal = (db: Doc): number => { const n = db.settings?.stepTarget; return typeof n === "number" && n > 0 ? n : STEP_GOAL; };
 export const MEALS: [MealSlot, string][] = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"], ["snack", "Snacks"]];
 
 /* John's everyday staples. `per` is one serving as written in `serving`; one tap logs exactly that. */
@@ -45,9 +47,9 @@ export function stapleFood(s: Staple, servings = 1): Omit<Food, "ts"> {
 export function dayType(db: Doc, k: string, planned: PlannedRun | null): "train" | "rest" {
   if (db.dtype[k]) return db.dtype[k];
   const kind = chosenKind(db, k);
-  if (kind) return DAY_KINDS[kind].rest ? "rest" : "train";
+  if (kind) return kind === "rest" ? "rest" : "train";
   if (planned) return "train";
-  return dowOf(k) === 0 ? "rest" : "train";
+  return suggestedKind(db, k) === "rest" ? "rest" : "train"; // the split's rest day
 }
 export const targetsFor = (db: Doc, type: "train" | "rest"): Targets => db.settings.targets?.[type] ?? DEFAULT_TARGETS[type];
 

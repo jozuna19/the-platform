@@ -4,7 +4,7 @@ import { mondayOf, niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
 import {
-  bestWeight, DAY_KINDS, deleteLift, DOUBLE_TAP_MS, editSet, KIND_ORDER, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
+  bestWeight, deleteLift, DOUBLE_TAP_MS, editSet, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
   addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
@@ -15,26 +15,30 @@ import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
 import { Bar, Card, Stepper } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
+import { PlanUpdates } from "./suggestions";
 import { dayHighlight } from "./Today";
 
 export function KindGrid({ day, current, onPick }: { day: string; current: string | null; onPick?: () => void }) {
   const store = useStore();
   return (
     <div class="kinds">
-      {KIND_ORDER.map((k) => (
-        <button key={k} class="kind" aria-pressed={current === k} onClick={() => {
-          if (k !== current) {
-            const logged = loggedOn(store.db, day);
-            if (logged && !confirm("Switch to " + DAY_KINDS[k].name + "? The " + logged + " set" + (logged === 1 ? "" : "s") + " you logged stay; the exercises you haven't started are replaced.")) return;
-          }
-          setKind(store, day, k);
-          toast(DAY_KINDS[k].name + " day");
-          onPick?.();
-        }}>
-          <b>{DAY_KINDS[k].name}</b>
-          <small>{DAY_KINDS[k].tag}</small>
-        </button>
-      ))}
+      {kindOrder(store.db).map((k) => {
+        const info = kindInfo(store.db, k);
+        return (
+          <button key={k} class="kind" aria-pressed={current === k} onClick={() => {
+            if (k !== current) {
+              const logged = loggedOn(store.db, day);
+              if (logged && !confirm("Switch to " + info.name + "? The " + logged + " set" + (logged === 1 ? "" : "s") + " you logged stay; the exercises you haven't started are replaced.")) return;
+            }
+            setKind(store, day, k);
+            toast(info.name + " day");
+            onPick?.();
+          }}>
+            <b>{info.name}</b>
+            <small>{info.tag}</small>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -173,7 +177,7 @@ export function PriorityVolume({ day }: { day: string }) {
             <li key={r.key} data-met={met || undefined}>
               <div class="row between">
                 <span class="pvol-name">{r.name}</span>
-                <span class="mono small"><b>{fmtSets(r.sets)}</b><span class="muted"> / {r.lo}–{r.hi} sets</span>{over && <span class="pvol-over"> · above range</span>}</span>
+                <span class="mono small"><b>{fmtSets(r.sets)}</b><span class="muted"> / {r.lo}–{r.hi} sets · {fmtSets(r.planned)} planned</span>{over && <span class="pvol-over"> · above range</span>}</span>
               </div>
               <Bar p={r.progress} tone={met ? "emerald" : "cyan"} />
             </li>
@@ -191,7 +195,7 @@ function Suggestions({ day }: { day: string }) {
   const [ai, setAi] = useState<{ name: string; scheme?: string; why?: string }[] | "loading" | "none" | null>(null);
   const kind = plannedKind(store.db, day);
   if (!open) return <button class="btn ghost" onClick={() => setOpen(true)}><Icon name="spark" size={16} />Suggest more</button>;
-  const info = DAY_KINDS[kind || "full"];
+  const info = kindInfo(store.db, kind || "full");
   const ask = async () => {
     setAi("loading");
     const j = await store.api("/ai/suggest", { dayType: info.type || "upper", dayName: info.name, focus: info.focus, done: sessionFor(store.db, day).exercises.map((x) => x.name) });
@@ -261,7 +265,7 @@ export function Train() {
   const [picked, setPicked] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const db = store.db;
-  const kind = plannedKind(db, day), info = kind ? DAY_KINDS[kind] : null;
+  const kind = plannedKind(db, day), info = kind ? kindInfo(db, kind) : null;
   const session = sessionFor(db, day), sets = setsSummary(db, day);
   const plan = planFor(db, day);
   const last = kind ? lastSessionOf(db, kind, day) : null;
@@ -285,6 +289,7 @@ export function Train() {
           {plan && <button class="chip" onClick={() => goTab("run")}>{planLabel(plan)} · open Run</button>}
           {(changing || (!info)) && <KindGrid day={day} current={kind} onPick={() => setChanging(false)} />}
         </Card>
+        <PlanUpdates areas={["lift", "week"]} />
 
         <Card title={selected ? "Targets · " + selected.name : "Muscle map"} brackets class="model-card"
           right={<MapToggle open={mapOpen} onToggle={toggleMap} controls="train-map" />}>

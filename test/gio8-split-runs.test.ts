@@ -39,7 +39,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe("generated run days come from the split", () => {
   test("the split's run schedule is Wed tempo, Fri easy, Sat long", () => {
-    expect(splitRunSchedule()).toEqual({ days: [3, 5, 6], longDay: 6, qualityDay: 3 });
+    expect(splitRunSchedule(doc())).toEqual({ days: [3, 5, 6], longDay: 6, qualityDay: 3 });
   });
 
   test("a profile that picked Tuesday still gets runs only on Wed, Fri and Sat (races keep their date)", () => {
@@ -62,7 +62,7 @@ describe("generated run days come from the split", () => {
 
   test("the coach can't move run days off the split, and says so", () => {
     const { store } = memStore({ runProfile: profile({ days: [3, 5, 6], qualityDay: 3 }) });
-    const note = applyAction(store, TODAY, { tool: "rebuild_plan", input: { runDays: ["Tue", "Thu", "Sat"], longDay: "Sat" } });
+    const note = applyAction(store, TODAY, { tool: "rebuild_plan", input: { runDays: ["Tue", "Thu", "Sat"], longDay: "Sat", apply_now: true } });
     expect(note).toContain("run days stay on the weekly split");
     expect(store.db.runProfile).toMatchObject({ days: [3, 5, 6], longDay: 6, qualityDay: 3 });
     expect(store.db.genPlan!.filter((p) => p.type !== "race").every((p) => [3, 5, 6].includes(dowOf(p.d)))).toBe(true);
@@ -77,14 +77,16 @@ describe("generated run days come from the split", () => {
 });
 
 describe("loading an existing document", () => {
-  test("a stored plan with runs on Tuesday is rebuilt from today on; Tuesday is Push only, Wednesday is the tempo", () => {
+  test("a stored plan with runs on Tuesday is refitted from today on; Tuesday is Push only, Wednesday is the workout", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 29, 12));
     const gen = oldPlan("2026-12-21");
     expect(gen.some((p) => p.d === TODAY)).toBe(true); // the bug: a generated run on Tuesday
     const { store, saved } = memStore({ runProfile: profile(), genPlan: gen, meta: { updated: 1000, deleted: {} } });
     expect(store.db.runProfile).toMatchObject({ days: [3, 5, 6], longDay: 6, qualityDay: 3 });
-    expect(week(store.db, "2026-12-28")).toEqual(["-", "-", "tempo", "-", "easy", "long", "-"]);
+    // this is week 2 of that plan, so its workout is the 800s: the build doesn't start over at week 1
+    expect(planFor(store.db, "2026-12-30")).toEqual(gen.find((p) => p.d === "2026-12-30"));
+    expect(week(store.db, "2026-12-28")).toEqual(["-", "-", "interval", "-", "easy", "long", "-"]);
     expect(store.db.genPlan!.filter((p) => p.d >= TODAY && p.type !== "race").every((p) => [3, 5, 6].includes(dowOf(p.d)))).toBe(true);
     expect(store.db.meta.updated).toBeGreaterThan(1000); // syncs out as a newer copy
     expect(saved().runProfile!.days).toEqual([3, 5, 6]);

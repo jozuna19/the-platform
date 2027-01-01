@@ -20,6 +20,7 @@ import { RunDetail } from "./views/RunDetail";
 import {
   CalendarSheet, FeelSheet, MuscleSheet, PickerSheet, PlanSheet, QuickLogSheet, RunLogSheet, SettingsSheet, ShoeSheet, WeightSheet,
 } from "./views/sheets";
+import { UndoBar } from "./views/suggestions";
 import { Today } from "./views/Today";
 import { Train } from "./views/Train";
 
@@ -136,6 +137,7 @@ export function App() {
       <main key={current}><View /></main>
       <KeepAwake />
       <Dock />
+      {!open && <UndoBar />}
       {Open && <Open key={open!.id} {...open!.props} />}
       {pr && <div class="prflash brackets" role="status">{pr}</div>}
       <div class="toast" role="status" data-on={message ? true : undefined}>{message?.text}</div>

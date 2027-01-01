@@ -7,7 +7,7 @@ import { addDays, dowOf, fromIso, niceDate } from "../domain/dates";
 import { foodOn } from "../domain/food";
 import { MUSCLE_NAMES, musclesFor, muscleStatus, type Muscle } from "../domain/muscles";
 import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, RUN_TYPE, setDefaultShoe } from "../domain/run";
-import { addExercise, bestWeight, DAY_KINDS, isDayDone, isLiftKind, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
+import { addExercise, bestWeight, isDayDone, isLiftKind, kindInfo, liftingKindFor, LIBRARY, plannedKind, sessionFor } from "../domain/training";
 import { syncText } from "../data/store";
 import type { RunType } from "../data/types";
 import { useAtom } from "../ui/atom";
@@ -15,6 +15,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { Segmented, Sheet, Stat } from "../ui/kit";
 import { APP_VERSION } from "../version";
 import { FeelCheckin } from "./shared";
+import { SplitEditor } from "./splitEditor";
 
 const value = (e: Event) => (e.target as HTMLInputElement).value;
 const DEFAULT_URL = "https://the-platform-api.jozuna.workers.dev";
@@ -89,6 +90,9 @@ export function SettingsSheet() {
             : <button class="btn full strava" onClick={() => void connectStrava()}>Connect Strava</button>}
         </>
       )}
+
+      <p class="eyebrow">Weekly split</p>
+      <SplitEditor />
 
       <p class="eyebrow">Appearance</p>
       <Segmented label="Theme" value={mode} options={[["dark", "Obsidian dark"], ["light", "Light"]]} onChange={(v) => { if (v !== mode) toggleTheme(); }} />
@@ -251,10 +255,10 @@ export function MuscleSheet({ muscle, day }: { muscle: Muscle; day: string }) {
   const store = useStore();
   const s = muscleStatus(store.db, muscle, day);
   const session = new Set(sessionFor(store.db, day).exercises.map((x) => x.name.toLowerCase()));
-  const lifting = isLiftKind(plannedKind(store.db, day));
+  const lifting = isLiftKind(store.db, plannedKind(store.db, day));
   const add = (n: string) => {
     const kind = addExercise(store, day, n, undefined, liftingKindFor(n, musclesFor));
-    toast("Added " + n + (!lifting && kind ? " · " + DAY_KINDS[kind].name + " day" : ""));
+    toast("Added " + n + (!lifting && kind ? " · " + kindInfo(store.db, kind).name + " day" : ""));
     closeSheet();
     goTab("train");
   };
@@ -312,7 +316,7 @@ export function PlanSheet({ d }: { d?: string }) {
         <input aria-label="Note" placeholder="Note (optional)" value={note} onInput={(e) => setNote(value(e))} />
         <button class="btn full" type="submit">{existing ? "Save" : "Add run"}</button>
       </form>
-      {existing && d && <button class="btn ghost full danger" onClick={() => { editPlan(store, d, null); closeSheet(); toast("Run removed"); }}>Remove this run</button>}
+      {existing && d && <button class="btn ghost full danger" onClick={() => { editPlan(store, d, { removed: true, skipped: true }); closeSheet(); toast("Run removed"); }}>Remove this run</button>}
     </Sheet>
   );
 }

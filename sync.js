@@ -144,10 +144,97 @@ function isBlank(x){ return x===null||x===false||x===0||x===""||(Array.isArray(x
 /* Device clocks drift, so never stamp earlier than anything already seen. */
 function stamp(db){ return Math.max(Date.now(),((db.meta&&db.meta.updated)||0)+1); }
 
-/* every day kind any build has written (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS) */
+/* the built-in day kinds (src/domain/training.ts DAY_KINDS, app.js DAY_KINDS). Any other kind is a lift day
+ * John made, which exists as an entry in `programs`. */
 var KINDS={push:1,pull:1,legs:1,arms:1,full:1,soccer:1,rest:1};
 
-var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races","stack"];
+/* ---------- the weekly split and the lift programs ----------
+ * split[weekday 0..6] = {lift: a programs id, "rest" or null, run: quality|easy|long|none, ts}
+ * programs[id] = {name, items:[{name, scheme, wt, est, muscles}], removed, ts}
+ * A document without them (every one saved before this build) gets these defaults, which are the split and
+ * programs that used to be written into the code. Defaults carry no ts, so they never beat a real edit.
+ * A removed day stays as {removed:true}: a missing entry would be filled in again, and old logs keep its name. */
+var RUN_ROLES={quality:1,easy:1,long:1,none:1};
+var DEFAULT_SPLIT={
+  0:{lift:"rest",run:"none"}, 1:{lift:"legs",run:"none"}, 2:{lift:"push",run:"none"}, 3:{lift:null,run:"quality"},
+  4:{lift:"pull",run:"none"}, 5:{lift:null,run:"easy"}, 6:{lift:null,run:"long"}
+};
+/* wt is the starting load when there is no history. est marks a guess to be corrected by the first logged set. */
+function item(name,scheme,wt,est){ var x={name:name,scheme:scheme,wt:wt}; if(est) x.est=true; return x; }
+var DEFAULT_PROGRAMS={
+  legs:{name:"Lower",items:[
+    item("Back Squat","3 × 6",275), item("Heavy DB RDL","3 × 8",75), item("Leg Extension","2 × 12–15",120,true),
+    item("Seated Calf Raise","3 × 15",90,true), item("Plank","3 × 45–60s",0)]},
+  push:{name:"Push",items:[
+    item("Bench","4 × 6",195,true), item("Incline DB Press","3 × 8",70,true), item("Overhead Press","3 × 8",115,true),
+    item("Lateral Raise","3 × 15",20,true), item("Triceps Pushdown","3 × 12",60,true)]},
+  pull:{name:"Pull",items:[
+    item("Barbell Row","4 × 8",165,true), item("Lat Pulldown","3 × 10",140,true), item("Chest-Supported Row","3 × 10",60,true),
+    item("Face Pull","3 × 15",50,true), item("Biceps Curl","3 × 12",30,true)]},
+  arms:{name:"Shoulders & Arms",items:[
+    item("Overhead Press","3 × 8",115,true), item("Lateral Raise","3 × 15",20,true), item("Rear Delt Fly","3 × 15",20,true),
+    item("Biceps Curl","3 × 12",30,true), item("Hammer Curl","3 × 10",35,true), item("Triceps Pushdown","3 × 12",60,true),
+    item("Overhead Triceps Ext","3 × 12",50,true)]},
+  full:{name:"Full body",items:[
+    item("Back Squat","3 × 5",275), item("Bench","3 × 6",195,true), item("Barbell Row","3 × 8",165,true),
+    item("Romanian Deadlift","3 × 8",205,true), item("Overhead Press","3 × 8",115,true)]}
+};
+/* ids go into merge paths and object keys: no dots, and never a name like __proto__ */
+var LIFT_ID=/^[a-z0-9][a-z0-9_-]{0,40}$/;
+function own(o,k){ return isObj(o)&&Object.prototype.hasOwnProperty.call(o,k); }
+function cleanTs(x){ if("ts" in x){ var t=num(x.ts); if(t===null) delete x.ts; else x.ts=t; } return x; }
+function cleanSplit(d){
+  var s=isObj(d.split)?d.split:{}, out={};
+  for(var i=0;i<7;i++){
+    var e=s[i];
+    if(!isObj(e)){ out[i]=clone(DEFAULT_SPLIT[i]); continue; }
+    if(!(str(e.lift)&&LIFT_ID.test(e.lift))) e.lift=null;
+    if(!(str(e.run)&&own(RUN_ROLES,e.run))) e.run="none";
+    out[i]=cleanTs(e);
+  }
+  d.split=out;
+}
+function cleanItem(x){
+  if(!isObj(x)||!str(x.name)||!x.name.trim()) return null;
+  if(!str(x.scheme)) x.scheme="3 × 10";
+  var w=num(x.wt); x.wt=w===null||w<0?0:w;
+  if("muscles" in x&&!(Array.isArray(x.muscles)&&x.muscles.every(str))) delete x.muscles;
+  return x;
+}
+function cleanPrograms(d){
+  var p=isObj(d.programs)?d.programs:{};
+  Object.keys(p).forEach(function(id){
+    var e=p[id];
+    if(!LIFT_ID.test(id)||own({rest:1,soccer:1},id)||!isObj(e)||!str(e.name)||!e.name.trim()){ delete p[id]; return; }
+    e.items=Array.isArray(e.items)?cleanList(e.items,cleanItem):[];
+    cleanTs(e);
+  });
+  Object.keys(DEFAULT_PROGRAMS).forEach(function(id){ if(!own(p,id)) p[id]=clone(DEFAULT_PROGRAMS[id]); });
+  d.programs=p;
+}
+/* Records where one whole copy wins, by edit time: a split day, a lift program, a day's lift adjustment, a
+ * suggestion card, and the answer John gave to one (resolved). */
+var STAMPED=/^(split|programs|liftPlan|suggestions|resolved)\.[^.]+$/;
+function mergeStamped(base,mine,theirs){
+  if(same(mine,theirs)) return mine;
+  if(base!==undefined){ if(same(mine,base)) return theirs; if(same(theirs,base)) return mine; }
+  // accepted on one device and dismissed on another: the change is in the plan, so it reads as accepted
+  var ms=isObj(mine)?mine.status:null, ts=isObj(theirs)?theirs.status:null;
+  if(ms==="accepted"&&ts==="dismissed") return mine;
+  if(ts==="accepted"&&ms==="dismissed") return theirs;
+  var tm=(isObj(mine)&&num(mine.ts))||0, tt=(isObj(theirs)&&num(theirs.ts))||0;
+  if(tm!==tt) return tm>tt?mine:theirs;
+  return json(mine)>=json(theirs)?mine:theirs;
+}
+/* suggestions and answers are kept as a window of the newest, the same on every device */
+var SUGGESTIONS_MAX=40, RESOLVED_MAX=300;
+function newest(o,max){
+  var keys=Object.keys(o);
+  if(keys.length<=max) return;
+  keys.sort(function(a,b){ return (num(o[b].ts)||0)-(num(o[a].ts)||0)||(a<b?-1:1); }).slice(max).forEach(function(k){ delete o[k]; });
+}
+
+var OBJECT_FIELDS=["log","food","dtype","feel","coachToday","runPlan","races","stack","liftPlan","suggestions","resolved"];
 var LIST_FIELDS=["weights","waist","lifts","runs","meals","chat","memory","recipes"];
 /* chat is a rolling window: every device keeps the same newest messages, so the cloud copy stays small */
 var CHAT_MAX=100;
@@ -229,6 +316,8 @@ function normalize(d){
   if(!isObj(d)) d={};
   OBJECT_FIELDS.forEach(function(k){ if(!isObj(d[k])) d[k]={}; });
   LIST_FIELDS.forEach(function(k){ d[k]=Array.isArray(d[k])?cleanList(d[k],RECORD[k]):[]; });
+  cleanSplit(d);
+  cleanPrograms(d); // before the log: a day's kind may be one of these
   if(d.chat.length>CHAT_MAX) d.chat=d.chat.slice(-CHAT_MAX);
   Object.keys(d.food).forEach(function(day){
     if(Array.isArray(d.food[day])) d.food[day]=oneCopyPerId(d.food[day].filter(isFood).map(fixFood));
@@ -237,14 +326,18 @@ function normalize(d){
   Object.keys(d.log).forEach(function(day){
     var e=d.log[day];
     if(!isObj(e)){ delete d.log[day]; return; }
-    if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&Object.prototype.hasOwnProperty.call(KINDS,e.kind))) delete e.kind; // a kind no build knows can't be drawn
+    if(e.kind!==undefined&&e.kind!==null&&!(typeof e.kind==="string"&&(own(KINDS,e.kind)||own(d.programs,e.kind)))) delete e.kind; // neither built in nor a lift day of his: can't be drawn
     if("exercises" in e&&e.exercises!==undefined){
       if(!Array.isArray(e.exercises)) delete e.exercises;
       else e.exercises=e.exercises.filter(function(x){ return isObj(x)&&str(x.name); }).map(function(x){ return fixNumbers(x,["target","done"]); });
     }
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
-  ["feel","coachToday","runPlan","races"].forEach(function(k){ cleanMap(d[k],orNull); });
+  cleanMap(d.suggestions,function(x){ return isObj(x)&&Array.isArray(x.changes)&&str(x.status); });
+  cleanMap(d.resolved,function(x){ return isObj(x)&&str(x.status); });
+  newest(d.suggestions,SUGGESTIONS_MAX);
+  newest(d.resolved,RESOLVED_MAX);
+  ["feel","coachToday","runPlan","races","liftPlan"].forEach(function(k){ cleanMap(d[k],orNull); });
   cleanMap(d.stack,isObj);
   Object.keys(d.stack).forEach(function(day){ cleanStackDay(d.stack[day]); });
   if(!isObj(d.meta)) d.meta={};
@@ -299,6 +392,7 @@ function merge(base,mine,theirs,path,ctx){
   if(key&&(Array.isArray(mine)||Array.isArray(theirs))) return mergeList(base,mine,theirs,path,key,ctx);
   if(hasId(mine)&&hasId(theirs)&&FOOD_ITEM.test(path)) return mergeFood(isObj(base)?base:undefined,mine,theirs);
   if(isObj(mine)&&isObj(theirs)&&/^stack\.[^.]+$/.test(path)) return mergeStackDay(isObj(base)?base:undefined,mine,theirs,path,ctx);
+  if(STAMPED.test(path)) return mergeStamped(base,mine,theirs);
   if(isObj(mine)&&isObj(theirs)&&!ATOMIC.test(path)) return mergeObject(base,mine,theirs,path,ctx);
   if(same(mine,theirs)) return mine;
   if(base===undefined){ if(isBlank(mine)!==isBlank(theirs)) return isBlank(mine)?theirs:mine; }
@@ -311,8 +405,8 @@ function mergeObject(base,mine,theirs,path,ctx){
   var out={}, keys=Object.keys(theirs);
   Object.keys(mine).forEach(function(k){ if(!Object.prototype.hasOwnProperty.call(theirs,k)) keys.push(k); });
   keys.forEach(function(k){
-    var own=function(o){ return isObj(o)&&Object.prototype.hasOwnProperty.call(o,k)?o[k]:undefined; };
-    var v=merge(own(base),own(mine),own(theirs),path?path+"."+k:k,ctx);
+    var at=function(o){ return own(o,k)?o[k]:undefined; };
+    var v=merge(at(base),at(mine),at(theirs),path?path+"."+k:k,ctx);
     if(v!==undefined) out[k]=v;
   });
   return out;
@@ -350,6 +444,8 @@ function mergeDocs(base,mine,theirs,preferMine){
   doc.meta.deleted=deleted;
   // coach cards are a short-lived cache; without this, pruned days would keep coming back
   Object.keys(doc.coachToday).sort().slice(0,-8).forEach(function(d){ delete doc.coachToday[d]; });
+  newest(doc.suggestions,SUGGESTIONS_MAX); // the same for these two windows
+  newest(doc.resolved,RESOLVED_MAX);
   return doc;
 }
 
@@ -404,6 +500,13 @@ function reconcile(base,local,remote,boot){
 function importBackup(current,file){
   var mine=normalize(clone(current)), theirs=normalize(clone(file));
   var at=stamp(mine), deleted=mine.meta.deleted;
+  /* a split day or program the file really holds (not one normalize filled in) wins, here and on the next sync */
+  ["split","programs","liftPlan"].forEach(function(f){
+    Object.keys(theirs[f]).forEach(function(k){
+      var x=theirs[f][k];
+      if(isObj(file)&&own(file[f],k)&&isObj(x)&&!same(x,mine[f][k])) x.ts=at;
+    });
+  });
   function revive(path,list){
     keyed(list,listKey(path)).forEach(function(e){ if(isObj(e.x)&&isDeleted(deleted,path,e.k,e.x)) e.x.rev=at; });
   }
@@ -433,7 +536,8 @@ function hasRecords(d){
   /* a Daily Stack day counts once a habit on it was tapped (checked or unchecked); an empty day does not */
   if(Object.keys(d.stack).some(function(day){ return HABITS.some(function(h){ return typeof d.stack[day][h]==="boolean"; }); })) return true;
   var logged=Object.keys(d.log).some(function(day){ var e=d.log[day]; return !!(e.kind||(e.exercises&&e.exercises.length)||e.done||e.finished||e.sets); });
-  return logged||Object.keys(d.races).length>0||Object.keys(d.runPlan).length>0||!!d.runProfile||!!d.shoes;
+  var edited=["split","programs"].some(function(f){ return Object.keys(d[f]).some(function(k){ return num(d[f][k].ts)>0; }); });
+  return logged||edited||Object.keys(d.races).length>0||Object.keys(d.runPlan).length>0||!!d.runProfile||!!d.shoes;
 }
 /* A backup file: an object whose known fields have the right shape, holding at least one readable record. */
 function isBackup(x){
@@ -448,7 +552,7 @@ function isBackup(x){
 /* the merge key of a record in the list at `path`: an edit that changes it must tombstone the old record */
 function keyOf(path,x){ var key=listKey(path); return key?key(x):null; }
 
-var api={CHAT_MAX:CHAT_MAX,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
+var api={CHAT_MAX:CHAT_MAX,DEFAULT_SPLIT:DEFAULT_SPLIT,DEFAULT_PROGRAMS:DEFAULT_PROGRAMS,LIFT_ID:LIFT_ID,keyOf:keyOf,foodId:foodId,retireLegacyKey:retireLegacyKey,normalize:normalize,isDoc:isDoc,isBackup:isBackup,stamp:stamp,forget:forget,same:same,reconcile:reconcile,importBackup:importBackup};
 if(typeof module!=="undefined"&&module.exports) module.exports=api;
 globalThis.PlatformSync=api; // set either way: the bundler treats this file as CommonJS
 })();

@@ -1,8 +1,12 @@
 /* The merge rules live in /sync.js, shared with the classic app so the two can't drift. */
 import "../../sync.js";
-import type { Doc } from "./types";
+import type { Doc, SplitEntry, TrainingDay } from "./types";
 
 export interface SyncApi {
+  /* the split and programs every document starts with, and what a lift day's id may look like */
+  DEFAULT_SPLIT: Record<number, SplitEntry>;
+  DEFAULT_PROGRAMS: Record<string, TrainingDay>;
+  LIFT_ID: RegExp;
   normalize(d: unknown): Doc;
   isDoc(x: unknown): boolean;
   isBackup(x: unknown): boolean;

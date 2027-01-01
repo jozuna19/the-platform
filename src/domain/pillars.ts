@@ -1,8 +1,8 @@
 /* The three daily pillars the orbit rings show: Lift · Fuel · Move. */
 import type { Store } from "../data/store";
-import { dayType, foodOn, STEP_GOAL, targetsFor, totals } from "./food";
+import { dayType, foodOn, stepGoal, targetsFor, totals } from "./food";
 import { planDone, planFor, runsOn, splitRun } from "./run";
-import { DAY_KINDS, isDayDone, plannedKind, setsSummary } from "./training";
+import { isDayDone, kindInfo, plannedKind, setsSummary } from "./training";
 
 export interface Pillar { key: "lift" | "fuel" | "move"; label: string; progress: number; value: string; detail: string; off?: boolean }
 
@@ -11,14 +11,15 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x || 0));
 export function liftPillar(store: Store, k: string): Pillar {
   const db = store.db, kind = plannedKind(db, k), p = planFor(db, k);
   const base = { key: "lift" as const, label: "Lift" };
-  if (kind && DAY_KINDS[kind].cardio) {
+  const info = kind ? kindInfo(db, kind) : null;
+  if (info?.cardio) {
     const done = !!db.log[k]?.done;
-    return { ...base, progress: done ? 1 : 0, value: done ? "Done" : "0/1", detail: DAY_KINDS[kind].name };
+    return { ...base, progress: done ? 1 : 0, value: done ? "Done" : "0/1", detail: info.name };
   }
-  if (kind && !DAY_KINDS[kind].rest) {
+  if (info && !info.rest) {
     const { done, total } = setsSummary(db, k);
     const complete = isDayDone(db, k);
-    return { ...base, progress: complete ? 1 : total ? clamp(done / total) : 0, value: done + "/" + total, detail: DAY_KINDS[kind].name + " · sets" };
+    return { ...base, progress: complete ? 1 : total ? clamp(done / total) : 0, value: done + "/" + total, detail: info.name + " · sets" };
   }
   if (!kind && p) {
     const miles = runsOn(store.strava, k).reduce((a, r) => a + r.mi, 0);
@@ -46,7 +47,8 @@ export function fuelPillar(store: Store, k: string): Pillar {
 export function movePillar(store: Store, k: string): Pillar {
   const steps = store.health[k]?.metrics?.steps;
   if (steps == null) return { key: "move", label: "Move", progress: 0, value: "—", detail: "no step data yet", off: true };
-  return { key: "move", label: "Move", progress: clamp(steps / STEP_GOAL), value: Math.round(steps).toLocaleString("en-US"), detail: "of " + STEP_GOAL.toLocaleString("en-US") + " steps" };
+  const goal = stepGoal(store.db);
+  return { key: "move", label: "Move", progress: clamp(steps / goal), value: Math.round(steps).toLocaleString("en-US"), detail: "of " + goal.toLocaleString("en-US") + " steps" };
 }
 
 export const pillars = (store: Store, k: string): Pillar[] => [liftPillar(store, k), fuelPillar(store, k), movePillar(store, k)];

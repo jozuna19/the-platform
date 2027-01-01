@@ -276,7 +276,7 @@ describe("moving a planned run", () => {
     const store = localStore({ runProfile: profile() });
     rebuildRunPlan(store, TODAY);
     const workout = store.db.genPlan!.find((p) => p.steps?.some((s) => s.k === "rep"))!;
-    const note = applyAction(store, TODAY, { tool: "edit_plan", input: { changes: [{ date: workout.d, moveTo: "2027-02-11" }] } });
+    const note = applyAction(store, TODAY, { tool: "edit_plan", input: { changes: [{ date: workout.d, moveTo: "2027-02-11" }], apply_now: true } });
     expect(note).toContain("→");
     expect(planFor(store.db, "2027-02-11")?.steps).toEqual(workout.steps);
   });
@@ -291,7 +291,7 @@ describe("moving a planned run", () => {
 
   test("the coach rebuild reads a 4:30 marathon goal as hours", () => {
     const store = localStore({ runProfile: profile() });
-    applyAction(store, TODAY, { tool: "rebuild_plan", input: { goalTime: "4:30" } });
+    applyAction(store, TODAY, { tool: "rebuild_plan", input: { goalTime: "4:30", apply_now: true } });
     expect(store.db.runProfile!.goalSec).toBe(16200);
     expect(hms(store.db.runProfile!.goalSec!)).toBe("4:30:00");
   });

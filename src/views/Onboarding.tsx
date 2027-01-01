@@ -5,7 +5,7 @@ import { niceDate } from "../domain/dates";
 import {
   DIST_M, distMi, goalLabel, hms, paceZones, parseRaceTime, predictSec, raceTimeHint, rebuildRunPlan, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
 } from "../domain/run";
-import { SPLIT, SPLIT_RUN_DAYS, splitRunSchedule } from "../domain/training";
+import { runRoles, splitDay, splitRunDays, splitRunSchedule } from "../domain/training";
 import { Segmented, Sheet, Stepper } from "../ui/kit";
 
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -26,8 +26,8 @@ export function Onboarding() {
       refMode: (p?.ref?.manual ? "manual" : seed.best ? "strava" : "manual") as "strava" | "manual",
       refDist: p?.ref?.dist || "5K",
       refTime: p?.ref?.manual ? hms(p.ref.sec) : "30:00",
-      // run days are the weekly split's (Wed tempo, Fri easy, Sat long), not a choice
-      ...splitRunSchedule(),
+      // run days are the weekly split's, not a choice made here
+      ...splitRunSchedule(store.db),
       weeklyMi: p?.weeklyMi || seed.weeklyMi,
       longMi: p?.longMi || seed.longMi,
       push: !!p?.push,
@@ -55,9 +55,10 @@ export function Onboarding() {
     if (step === 0 && !f.goalRace) return toast("Pick a race");
     if (step === 1 && f.goalMode === "time" && !goalSec) return toast("Enter a goal time like " + raceTimeHint(goalMi));
     if (step === 2 && !ref) return toast("Enter a time like " + raceTimeHint((DIST_M[f.refDist] || 5000) / 1609.34));
+    if (step === 3 && !f.days.length) return toast("Add a run day to your weekly split in Settings first");
     if (step < TOTAL - 1) return setStep(step + 1);
     store.db.runProfile = {
-      goalRace: f.goalRace, goalSec, ref: ref!, ...splitRunSchedule(),
+      goalRace: f.goalRace, goalSec, ref: ref!, ...splitRunSchedule(store.db), roles: runRoles(store.db),
       weeklyMi: f.weeklyMi, longMi: f.longMi, push: f.push, created: day,
     };
     const count = rebuildRunPlan(store, day);
@@ -116,10 +117,10 @@ export function Onboarding() {
       {step === 3 && (
         <>
           <h4>Your run days</h4>
-          <p class="muted small">Runs follow your weekly split, so a run never lands on a lifting or rest day.</p>
-          <div class="chips">{[1, 2, 3, 4, 5, 6, 0].map((d) => <span key={d} class="chip" aria-pressed={f.days.includes(d)}>{DOW[d]} · {SPLIT[d].label}</span>)}</div>
-          <div class="row gap">
-            {SPLIT_RUN_DAYS.map(({ dow, type }) => (
+          <p class="muted small">Runs follow your weekly split, so a run never lands on a day without one. Change the split in Settings.</p>
+          <div class="chips">{[1, 2, 3, 4, 5, 6, 0].map((d) => <span key={d} class="chip" aria-pressed={f.days.includes(d)}>{DOW[d]} · {splitDay(store.db, d).text.replace(/ run$/, "")}</span>)}</div>
+          <div class="row gap wrap">
+            {splitRunDays(store.db).map(({ dow, type }) => (
               <div key={dow} class="field"><span class="eyebrow">{DOW[dow]}</span><b>{type === "long" ? "Long run" : type === "tempo" ? "Workout (tempo)" : "Easy run"}</b></div>
             ))}
           </div>

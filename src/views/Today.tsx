@@ -4,7 +4,7 @@ import { gapDays, niceDate } from "../domain/dates";
 import { dayMuscles, recovering, runMuscles } from "../domain/muscles";
 import { pillars, type Pillar } from "../domain/pillars";
 import { fmtPace, goalRace, MARATHON_DAY, paceFor, planDone, planFor, planLabel, curZones, RUN_TYPE, runsOn, splitRun } from "../domain/run";
-import { chosenKind, DAY_KINDS, isDayDone, plannedKind, sessionFor, setsSummary } from "../domain/training";
+import { isDayDone, kindInfo, plannedKind, sessionFor, setsSummary } from "../domain/training";
 import { HABITS, stackStatus, toggleHabit } from "../domain/stack";
 import { useAtom } from "../ui/atom";
 import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
@@ -13,6 +13,7 @@ import { Card, Stat } from "../ui/kit";
 import { OrbitHud } from "../ui/OrbitHud";
 import { WeekStrip } from "../ui/WeekStrip";
 import { CoachCardView, ReadinessCard, WeightCard } from "./shared";
+import { PlanUpdates } from "./suggestions";
 
 export function dayHighlight(store: ReturnType<typeof useStore>, k: string) {
   const kind = plannedKind(store.db, k), plan = planFor(store.db, k);
@@ -38,7 +39,7 @@ function Sessions({ day }: { day: string }) {
   const store = useStore();
   const db = store.db, kind = plannedKind(db, day), plan = planFor(db, day);
   const done = plan ? planDone(store.strava, plan) : null;
-  const info = kind ? DAY_KINDS[kind] : null;
+  const info = kind ? kindInfo(db, kind) : null;
   const session = sessionFor(db, day), sets = setsSummary(db, day);
   const zones = curZones(db, store.strava, day);
   const open = splitRun(db, day), ran = open ? runsOn(store.strava, day)[0] : null;
@@ -104,7 +105,7 @@ function StackRing({ done }: { done: boolean[] }) {
 export function DailyStack({ day }: { day: string }) {
   const store = useStore();
   const s = stackStatus(store.db, store.health, day);
-  const steps = s.steps.value;
+  const steps = s.steps.value, goal = store.db.settings.stepTarget;
   return (
     <Card title="Daily stack" class="stack">
       <div class="stack-body">
@@ -122,7 +123,7 @@ export function DailyStack({ day }: { day: string }) {
           </div>
           <div class="habit auto" data-done={s.steps.done || undefined}>
             <span class="habit-box" aria-hidden="true">{s.steps.done && <Icon name="check" size={14} stroke={3} />}</span>
-            <span><b>Steps</b><small class="mono">{steps === null ? "no step data yet" : Math.round(steps).toLocaleString("en-US") + " / 8k–12k"}</small></span>
+            <span><b>Steps</b><small class="mono">{steps === null ? "no step data yet" : Math.round(steps).toLocaleString("en-US") + " / " + (goal ? goal.toLocaleString("en-US") : "8k–12k")}</small></span>
           </div>
         </div>
       </div>
@@ -157,7 +158,7 @@ export function Today() {
     if (key === "move") return document.getElementById("health")?.scrollIntoView({ behavior: "smooth", block: "center" });
     goTab(key === "fuel" ? "fuel" : list[0].label === "Run" ? "run" : "train");
   };
-  const kind = chosenKind(store.db, day) ?? plannedKind(store.db, day);
+  const kind = plannedKind(store.db, day);
   const [mapOpen, toggleMap] = useMapOpen("today", false);
   /* today's session leads, then the compact telemetry hero, so the next action and the pillars sit above the fold on a phone */
   return (
@@ -166,6 +167,7 @@ export function Today() {
         <WeekStrip />
         <Countdown day={now} />
         <Sessions day={day} />
+        <PlanUpdates />
         <Card class="hud-card" brackets title="Orbital telemetry" right={<span class="muted small">{day === now ? "live" : niceDate(day)}</span>}>
           <OrbitHud pillars={list} onPick={pick} />
         </Card>
@@ -180,7 +182,7 @@ export function Today() {
         {day === now && <ReadinessCard />}
       </div>
       <div class="col">
-        <Card title={"Muscle map · " + (kind ? DAY_KINDS[kind].name : planFor(store.db, day) ? "Run" : "Open")} brackets class="model-card"
+        <Card title={"Muscle map · " + (kind ? kindInfo(store.db, kind).name : planFor(store.db, day) ? "Run" : "Open")} brackets class="model-card"
           right={<MapToggle open={mapOpen} onToggle={toggleMap} controls="today-map" />}>
           <BodyModel highlight={dayHighlight(store, day)} day={day} collapsed={!mapOpen} id="today-map" />
         </Card>
