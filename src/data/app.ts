@@ -3,7 +3,6 @@ import { useEffect, useState } from "preact/hooks";
 import { atom } from "../ui/atom";
 import { addDays, todayKey } from "../domain/dates";
 import { joinUndos, undoChanges, type Undo } from "../domain/changes";
-import { autoDowngrade } from "../domain/run";
 import { coachKey, todayPayload } from "../domain/coach";
 import { createPwa } from "./pwa";
 import { createStore } from "./store";
@@ -69,7 +68,7 @@ export function takeBack() {
   if (!undo) return;
   undoable.set(null);
   const r = undoChanges(store, undo);
-  toast(r.ok ? "Undone" : r.error);
+  toast(!r.ok ? r.error : store.saved ? "Undone" : "Undone on this screen only. It isn't saved yet.");
 }
 
 export function goTab(next: Tab) {
@@ -124,17 +123,12 @@ export async function refreshCoachCard(force = false) {
   coachCardState.set("idle");
 }
 
-function afterData() {
-  if (autoDowngrade(store, today.get())) toast("Recovery is red, today swapped to easy");
-  void refreshCoachCard();
-}
-
 export async function pullStrava(force = false) {
   if (!store.connected()) return;
   const j = await store.api("/strava/activities?days=400" + (force ? "&force=1" : ""), undefined, "GET");
   if (!j) return;
   store.setStrava({ connected: !!j.connected, acts: j.acts || [], fetchedAt: j.fetchedAt || Date.now(), athlete: j.athlete || null });
-  afterData();
+  void refreshCoachCard();
 }
 export async function connectStrava() {
   if (!store.connected()) return toast("Connect cloud sync first");
@@ -150,7 +144,7 @@ export async function disconnectStrava() {
 }
 
 export function syncAll() {
-  void store.syncNow().then(afterData);
+  void store.syncNow().then(() => refreshCoachCard());
   void store.pullHealth();
   void pullStrava(false);
 }

@@ -24,12 +24,14 @@ const convert = (v, units) => (v === null ? null : v * (UNIT[String(units || "")
 const quantity = (q) => (q == null ? null : convert(num(q.qty != null ? q.qty : q), q.units));
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+// The calendar day a moment falls on for John. The zone's own rules, so summer time is right too.
+export const dayInNewYork = (ms) => dayFormat.format(new Date(ms));
 
 // Stamps with an offset already carry the phone's local date. UTC ("Z") stamps do not.
 function localDay(stamp, now) {
   const s = String(stamp || "").trim();
-  if (!s) return dayFormat.format(new Date(now));
-  if (/Z$/i.test(s) && !isNaN(Date.parse(s))) return dayFormat.format(new Date(s));
+  if (!s) return dayInNewYork(now);
+  if (/Z$/i.test(s) && !isNaN(Date.parse(s))) return dayInNewYork(Date.parse(s));
   return s.slice(0, 10);
 }
 

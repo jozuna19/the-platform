@@ -5,11 +5,12 @@ import { createStore, type Store } from "../src/data/store";
 import type { Doc } from "../src/data/types";
 import { suggestionsFor } from "../src/domain/adapt";
 import { applyChanges, answerSuggestion, joinUndos, undoChanges } from "../src/domain/changes";
-import { chatContext, chatTurn, coachKey, runAction, saysNow, todayPayload } from "../src/domain/coach";
+import { chatContext, chatTurn, coachKey, runAction, todayPayload } from "../src/domain/coach";
 import { next7Days, PLAN_TOOLS } from "../src/domain/coachPlan";
 import { addDays } from "../src/domain/dates";
 import { stepGoal, targetsFor } from "../src/domain/food";
 import { curZones, paceFor, planFor, planLabel, racesAll } from "../src/domain/run";
+import { saysNow } from "../src/domain/sayso";
 import { liftDays, splitDay, splitText } from "../src/domain/training";
 // @ts-expect-error plain JS module
 import worker from "../worker/src/index.js";
@@ -216,14 +217,14 @@ describe("a conversation", () => {
     expect(types(store.db, MON)).toEqual(["-", "-", "-", "tempo", "easy", "long", "-"]);
   });
   test("several calls at once each get their own result", async () => {
-    const { store, asked } = talk((_req, n) => (n === 1 ? [call("a", "log_weight", { lb: 231 }), call("b", "remove_training_day", { day: "Nope" }), call("c", "skip_run", { date: FRI, apply_now: true })] : [say("ok")]));
+    const { store, asked } = talk((_req, n) => (n === 1 ? [call("a", "log_weight", { lb: 231 }), call("b", "remove_training_day", { day: "Nope" }), call("c", "skip_run", { date: FRI, apply_now: true })] : [say("ok")]), undefined, "I'm 231 today. Skip Friday's run, do it now");
     await chatTurn(store, MON);
     expect(results(asked[1]).map((r: any) => [r.tool_use_id, r.is_error])).toEqual([["a", false], ["b", true], ["c", false]]);
     expect(store.db.weights.at(-1)!.v).toBe(231);
     expect(planFor(store.db, FRI)).toBeNull();
   });
   test("the connection drops after the change: it says what happened in the app and keeps the undo", async () => {
-    const { store } = talk(() => [call("a", "skip_run", { date: FRI, apply_now: true })], (n) => n === 2);
+    const { store } = talk(() => [call("a", "skip_run", { date: FRI, apply_now: true })], (n) => n === 2, "Skip Friday's run, do it now");
     const turn = await chatTurn(store, MON);
     expect(turn.reply).toMatch(/lost the connection.*Here is what happened/);
     expect(turn.notes[0]).toMatch(/^✓ Skip a run/);
@@ -282,15 +283,15 @@ describe("the next 7 days the coach quotes", () => {
 });
 
 describe("a 4th lift day, asked for in chat", () => {
-  test("Shoulders & Arms on Friday shows up in everything the coach is told, then renames and goes away", () => {
+  test("Beach Day on Friday shows up in everything the coach is told, then renames and goes away", () => {
     const store = planStore(done(PREV)), key = coachKey(store, FRI);
-    expect(runAction(store, MON, { tool: "add_training_day", input: { ...ARMS_FRI, apply_now: true } }).status).toBe("applied");
+    expect(runAction(store, MON, { tool: "add_training_day", input: { ...ARMS_FRI, name: "Beach Day", apply_now: true } }).status).toBe("applied");
     const ctx = () => chatContext(store, MON);
-    expect(ctx().weeklySplit).toContain("Fri Shoulders & Arms + Easy run");
-    expect(ctx().next7Days[4]).toMatchObject({ date: FRI, lift: "Shoulders & Arms", exercises: ["Lateral Raise 4 × 12–15 @ 20 lb", "Hammer Curl 3 × 10 @ 35 lb"], run: { type: "easy", miles: 5 } });
-    expect(ctx().trainingDays.find((d) => d.name === "Shoulders & Arms")!.weekdays).toEqual(["Fri"]);
+    expect(ctx().weeklySplit).toContain("Fri Beach Day + Easy run");
+    expect(ctx().next7Days[4]).toMatchObject({ date: FRI, lift: "Beach Day", exercises: ["Lateral Raise 4 × 12–15 @ 20 lb", "Hammer Curl 3 × 10 @ 35 lb"], run: { type: "easy", miles: 5 } });
+    expect(ctx().trainingDays.find((d) => d.name === "Beach Day")!.weekdays).toEqual(["Fri"]);
     expect(coachKey(store, FRI)).not.toBe(key); // the Today card is written again
-    runAction(store, MON, { tool: "rename_training_day", input: { day: "shoulders & arms", name: "Delts + Guns", apply_now: true } });
+    runAction(store, MON, { tool: "rename_training_day", input: { day: "beach day", name: "Delts + Guns", apply_now: true } });
     expect(ctx().next7Days[4].lift).toBe("Delts + Guns");
     runAction(store, MON, { tool: "remove_training_day", input: { day: "Delts + Guns", apply_now: true } });
     expect(ctx().next7Days[4]).toMatchObject({ lift: null, run: { type: "easy" } });

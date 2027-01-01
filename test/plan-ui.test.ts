@@ -3,8 +3,8 @@
 // weekly split editor in Settings.
 import { h, render, type ComponentChild } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { offerUndo, store, today, undoable, viewing } from "../src/data/app";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { offerUndo, store, toastMessage, today, undoable, viewing } from "../src/data/app";
 import type { Activity } from "../src/data/types";
 import { chatContext, runAction } from "../src/domain/coach";
 import { planFor } from "../src/domain/run";
@@ -39,9 +39,9 @@ const click = (text: string) => act(() => button(text).click());
 const strip = () => [...el.querySelectorAll(".week-days .day")].map((d) => [...d.querySelectorAll(".day-k, .day-k2")].map((x) => x.textContent));
 const planned = (muscle: string) => { const row = [...el.querySelectorAll(".pvol li")].find((x) => x.textContent!.includes(muscle))!; return +row.textContent!.match(/([\d.]+) planned/)![1]; };
 
-const ARMS = { name: "Shoulders & Arms", weekday: "Fri", exercises: [{ name: "Lateral Raise", sets: 4, reps: "12-15", weight: 20, muscles: ["lateralDelts"] }, { name: "Biceps Curl", sets: 3, reps: 10, weight: 30, muscles: ["biceps"] }], apply_now: true };
+const ARMS = { name: "Beach Day", weekday: "Fri", exercises: [{ name: "Lateral Raise", sets: 4, reps: "12-15", weight: 20, muscles: ["lateralDelts"] }, { name: "Biceps Curl", sets: 3, reps: 10, weight: 30, muscles: ["biceps"] }], apply_now: true };
 
-describe.each([["Shoulders & Arms"], ["Pump Club"]])("a 4th lift day on Friday through the Coach: %s", (name) => {
+describe.each([["Beach Day"], ["Pump Club"]])("a 4th lift day on Friday through the Coach: %s", (name) => {
   test("Today, the week strip, Train, priority volume and the coach all have it; rename and remove follow", () => {
     setup(FRI, done(THU));
     show(h(PriorityVolume, { day: FRI }));
@@ -135,6 +135,31 @@ describe("the suggestion card", () => {
     show(h(Page, {}));
     expect(el.querySelector(".suggestion")).toBeNull();
     expect(el.querySelector(".undobar")).toBeNull();
+  });
+  test("on a phone with full storage, Accept says it isn't saved until the cloud has it", async () => {
+    soccer();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => { throw new TypeError("offline"); });
+    await act(async () => { await store.connect("https://api.test", "t"); });
+    await act(async () => { await store.syncNow(); });
+    const saved = vi.spyOn(store, "saved", "get").mockReturnValue(false); // the full storage itself: plan-save.test.ts
+    try {
+      // the engine waits for a first sync, so this is the Coach's card
+      coach("edit_split", { changes: [{ weekday: "Tue", lift: "Pull" }] });
+      show(h(Page, {}));
+      click("Accept");
+      expect(splitDay(store.db, 2).text).toBe("Pull");
+      expect(toastMessage.get()!.text).toBe("Changed on this screen only until sync works");
+      expect(el.querySelector(".undobar")!.textContent).toContain("Not saved yet: Weekly split");
+      expect(el.querySelector(".undobar")!.textContent).not.toContain("Saved:");
+      click("Undo");
+      expect(toastMessage.get()!.text).toBe("Undone on this screen only. It isn't saved yet.");
+    } finally {
+      saved.mockRestore();
+      await act(async () => { await store.connect("", ""); });
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
   test("shows on the tabs it is about", () => {
     soccer();

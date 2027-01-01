@@ -64,14 +64,17 @@ export const allItems = (db: Doc): ProgramItem[] => {
   const days = Object.values(db.programs);
   return [...days.filter((d) => !d.removed), ...days.filter((d) => d.removed)].flatMap((d) => d.items);
 };
-/* the lift day he means by an id or a name: "arms", "Shoulders & Arms", "shoulders and arms day" */
-export function findDay(db: Doc, text: unknown): DayKind | null {
-  if (typeof text !== "string") return null;
-  const t = text.trim();
-  if (isActiveDay(db, t.toLowerCase())) return t.toLowerCase();
-  const plain = (s: string) => s.toLowerCase().replace(/&/g, " and ").replace(/\bday\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  return liftDays(db).find((k) => plain(db.programs[k].name) === plain(t)) ?? null;
+/* a name as he might say it: no case, punctuation or "day" */
+export const plain = (s: string) => s.toLowerCase().replace(/&/g, " and ").replace(/\bday\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/* the one of these days he means: by its name, else by its id */
+function named(db: Doc, days: DayKind[], text: unknown): DayKind | null {
+  const t = typeof text === "string" ? plain(text) : "";
+  return t ? days.find((k) => plain(db.programs[k].name) === t) ?? days.find((k) => plain(k) === t) ?? null : null;
 }
+/* the lift day he means by a name or an id: "Shoulders & Arms", "shoulders and arms day", "arms" */
+export const findDay = (db: Doc, text: unknown): DayKind | null => named(db, liftDays(db), text);
+/* the same among the days he removed, for bringing one back */
+export const findRemovedDay = (db: Doc, text: unknown): DayKind | null => named(db, Object.keys(db.programs).filter((k) => db.programs[k].removed), text);
 /* an id for a new day, from its name; never one that is taken, even by a removed day */
 export function newDayId(db: Doc, name: string): string {
   const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "day";

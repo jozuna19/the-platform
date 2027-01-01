@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { offerUndo, today, toast, useStore } from "../data/app";
 import type { Change, RunRole } from "../data/types";
 import { applyChanges, ROLE_NAMES } from "../domain/changes";
+import { ON_SCREEN } from "../domain/coachPlan";
 import { DOW_NAMES, kindInfo, liftDays, splitDay, WEEK_ORDER } from "../domain/program";
 import { UndoBar } from "./suggestions";
 
@@ -23,7 +24,7 @@ export function SplitEditor() {
     if (!saved.ok) return setError(saved.error);
     setEdits({});
     offerUndo([saved.undo]);
-    toast("Weekly split saved");
+    toast(saved.pending ? "Changed " + ON_SCREEN : "Weekly split saved");
   };
   return (
     <>

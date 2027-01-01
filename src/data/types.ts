@@ -7,8 +7,10 @@ export type DayKind = BuiltinKind | (string & {});
 
 /* ---------- the stored weekly split and lift programs ---------- */
 export type RunRole = "quality" | "easy" | "long" | "none";
-/* one weekday: a lift day, "rest" or null, and what the run that day is for. Both may be set (Pull + quality). */
-export interface SplitEntry { lift: DayKind | null; run: RunRole; ts?: number }
+/* one weekday: a lift day, "rest" or null, and what the run that day is for. Both may be set (Pull + quality).
+ * quality: when he made this a quality day, and which other weekdays held a quality run then. Two quality days that
+ * don't know of each other came from a merge of two devices, not from him. */
+export interface SplitEntry { lift: DayKind | null; run: RunRole; quality?: { ts: number; with: number[] }; ts?: number }
 export type PriorityMuscle = "upperChest" | "lateralDelts" | "rearDelts" | "lats" | "biceps";
 /* wt is the starting load when there is no history; est marks a guess. muscles: which priority muscles the
  * exercise counts toward, for a name the built-in rules don't know. wtAt/schemeAt: when the plan last set the
@@ -16,8 +18,9 @@ export type PriorityMuscle = "upperChest" | "lateralDelts" | "rearDelts" | "lats
 export interface ProgramItem { name: string; scheme: string; wt: number; est?: boolean; muscles?: PriorityMuscle[]; wtAt?: number; schemeAt?: number }
 /* a named lift day. removed: gone from every picker, kept so old logs still have a name */
 export interface TrainingDay { name: string; items: ProgramItem[]; focus?: string; removed?: boolean; ts?: number }
-/* one date's adjustment to the lift day: another day's program, sets to drop per exercise, or planned weights */
-export type LiftPlanEdit = { kind?: DayKind; drop?: number; wt?: Record<string, number>; ts?: number } | null;
+/* one date's adjustment to the lift day: another day's program, sets to drop per exercise, or planned weights.
+ * cleared: it was taken back. The record stays, with its time, so an old copy on another device can't bring it back. */
+export type LiftPlanEdit = { kind?: DayKind; drop?: number; wt?: Record<string, number>; cleared?: boolean; ts?: number } | null;
 
 /* ---------- suggested plan updates ---------- */
 export interface ProgramEdit {
@@ -94,7 +97,8 @@ export interface Step {
 export interface PlannedRun { d: string; type: RunType; mi: number; note: string; steps?: Step[] | null; phase?: string; edited?: boolean;
   /* a past generated run from before a split change: still shown, though its weekday is no longer a run day */
   kept?: boolean }
-export type PlanEdit = { removed: true; skipped?: true; movedTo?: string } | { removed?: false; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | null;
+/* a removed run he skipped keeps what it was (type, mi, note, steps), so the plan can still adapt to the miss */
+export type PlanEdit = { removed: true; skipped?: true; movedTo?: string; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | { removed?: false; type?: RunType; mi?: number; note?: string; steps?: Step[] | null } | null;
 export interface Race { d: string; name: string; where?: string; dist?: string; goal?: boolean; done?: boolean; result?: string; removed?: boolean }
 export interface RunProfile {
   goalRace?: string; goalSec?: number | null;

@@ -3,8 +3,9 @@
 import type { ChatMessage, DayKind, Doc, Food, Race } from "../data/types";
 import type { Store } from "../data/store";
 import type { Undo } from "./changes";
-import { isPlanTool, next7Days, planAction, planContext, type ActionResult } from "./coachPlan";
-import { addDays, dowOf, gapDays } from "./dates";
+import { isPlanTool, next7Days, ON_SCREEN, planAction, planContext, unlessPending, type ActionResult } from "./coachPlan";
+import { mayApply } from "./sayso";
+import { addDays, clockTime, dowOf, gapDays, TZ } from "./dates";
 import { chosenKind, isDayDone, kindInfo, plannedKind, sessionFor, splitRunDays, splitRunSchedule, splitText } from "./training";
 import { addFoods, burnedOn, dayType, foodOn, foodStreak, targetsFor, totals } from "./food";
 import { GOAL_RANGE, START_WEIGHT, weighIns } from "./body";
@@ -25,7 +26,7 @@ export const FEEL_TAGS = ["sore legs", "slept bad", "cramping", "stressed"];
 export const DOW_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function stampText(ms: number) {
-  return new Date(ms).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return new Date(ms).toLocaleString("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function budget(store: Store, k: string) {
@@ -83,7 +84,7 @@ export function todayPayload(store: Store, today: string, now = new Date()) {
   const tot = totals(foodOn(db, today)), hd = health[today] || {}, m = hd.metrics || {};
   const since = addDays(today, -14), zones = run.curZones(db, strava, today);
   return {
-    today, weekday: DOW_SHORT[dowOf(today)], localTime: now.getHours() + ":" + String(now.getMinutes()).padStart(2, "0"),
+    today, weekday: DOW_SHORT[dowOf(today)], localTime: clockTime(now),
     plannedRun: p ? {
       type: p.type, mi: p.mi, label: run.planLabel(p), note: p.note, paceGuide: run.paceFor(p, zones),
       workout: p.steps ? p.steps.map((s) => run.stepTxt(s, zones)) : undefined, done: !!done,
@@ -163,7 +164,7 @@ export function chatContext(store: Store, today: string) {
       coachProfile: prof ? { goalRace: prof.goalRace, goalTime: prof.goalSec ? run.hms(prof.goalSec) : "absolute best", runDays: runDays.map((x) => DOW_SHORT[x.dow]), longDay: DOW_SHORT[schedule.longDay] || "none", workoutDay: DOW_SHORT[schedule.qualityDay] || "none", runDaysNote: "Run days follow the weekly split (" + split + "). Change them with edit_split.", build: prof.push ? "push" : "steady" } : "not onboarded yet (tell him to tap Build my plan on the Run tab)",
       fitness: fit ? { basedOn: fit.label, predicted: { "5K": run.hms(run.predictSec(fit.vdot, 5000)), "10mi": run.hms(run.predictSec(fit.vdot, 16093.4)), half: run.hms(run.predictSec(fit.vdot, 21097.5)), marathon: run.hms(run.predictSec(fit.vdot, 42195)) }, paces: { easy: run.zoneTxt("E", zones), threshold: run.zoneTxt("T", zones), interval: run.zoneTxt("I", zones), halfPace: run.zoneTxt(prof?.goalSec ? "G" : "HM", zones) } } : null,
       todayWorkoutSteps: p?.steps ? p.steps.map((s) => run.stepTxt(s, zones)) : null,
-      editing: "Every plan change goes out as a card he accepts, unless he tells you to make it right now (apply_now). The tool result says whether it was SAVED, is waiting for him, or was NOT SAVED. Only say what the result says.",
+      editing: "Every plan change goes out as a card he accepts, unless he tells you to make it right now (apply_now). The tool result says whether it was SAVED, is NOT SAVED YET, is waiting for him, or was NOT SAVED. Only say what the result says.",
     },
   };
 }
@@ -180,8 +181,8 @@ export function runAction(store: Store, today: string, a: CoachAction): ActionRe
     if (isPlanTool(a.tool)) return planAction(store, today, a.tool, a.input);
     const note = logAction(store, today, a);
     if (!note) return { status: "none", note: null, tell: "NOT SAVED. The input was missing something, so nothing was logged. Ask him for what is missing." };
-    if (store.storageError && !store.connected()) return failed("This device's storage is full.");
-    return { status: "applied", note, tell: "SAVED. " + note };
+    if (!store.saved && !store.connected()) return failed("This device's storage is full.");
+    return unlessPending(!store.saved, { status: "applied", note, tell: "SAVED. " + note }, note.replace(/^✓ /, ""));
   } catch (e) {
     return failed("Something went wrong in the app (" + String((e as Error)?.message || e).slice(0, 80) + ").");
   }
@@ -268,20 +269,6 @@ export function chatHistory(chat: ChatMessage[], n = CHAT_SEND) {
     .map((m) => ({ role: m.role, content: (m.role === "user" && m.ts ? "[" + stampText(m.ts) + "] " : "") + m.content }));
 }
 
-/* Did he say, in his own words, to make the change now? The model asks with apply_now, but it also reads web
- * pages and notes, so its word alone never skips the card: his latest message has to say it too. Anything this
- * doesn't recognise becomes a card, which is the safe way to be wrong. */
-const VERB = "(?:do|make|apply|change|move|swap|add|remove|drop|skip|set|switch|put|rename|update|delete|fix|save|rebuild|edit|create|cut|raise|lower)";
-const ORDER = new RegExp("\\b(?:just " + VERB + "|(?:do|apply|change|save|accept|make) (?:it|that|them|this)|make the (?:change|switch|swap)|go ahead|go for it|" + VERB + "\\b.*\\b(?:now|right away|immediately|asap))\\b", "i");
-const YES = /^\W*(yes|yep|yeah|yup|sure|ok|okay|confirm(ed)?|please do)( (please|do it|go ahead|rocky|now|thanks|sounds good))*\W*$/i; // the whole message, answering his coach
-const DOUBT = /n't\b|\b(dont|wont|cant|shouldnt|not|no|never|cannot|hold off|wait|if|maybe|later|should|what|how|why|when)\b/i;
-export function saysNow(text: string) {
-  const t = text.replace(/’/g, "'").replace(/\b(without asking|(don'?t|no need to) ask)( me)?\b/gi, " ").trim();
-  // a question isn't an order, unless it is a polite one: "can you move it now?"
-  const asking = t.includes("?") && !/^\W*(hey |rocky\W+|ok |please )*(can|could|will|would) you\b/i.test(t);
-  return !asking && !DOUBT.test(t) && (ORDER.test(t) || YES.test(t));
-}
-
 export interface ChatTurn { ok: boolean; reply?: string; notes: string[]; felt: boolean; error?: string | null; undos: Undo[]; suggested: boolean }
 /* `pending`: the Worker stopped at tool calls and waits to hear what the app did with each one. `resume` is its
  * own state, sent back untouched. */
@@ -297,15 +284,24 @@ export async function chatTurn(store: Store, day: string, opts: { tone?: string;
   const turn: ChatTurn = { ok: true, notes: [], felt: false, undos: [], suggested: false };
   const messages = chatHistory(store.db.chat);
   const unsaid: string[] = []; // what a Worker that doesn't wait for results may have got wrong
-  const toldNow = saysNow(store.db.chat.filter((m) => m.role === "user").pop()?.content || "");
-  const act = (asked: CoachAction) => {
-    const action = asked?.input?.apply_now && !toldNow ? { ...asked, input: { ...asked.input, apply_now: false } } : asked;
-    const r = runAction(store, day, action);
+  const chat = store.db.chat.slice(); // as it was when he sent this message
+  const act = async (asked: CoachAction) => {
+    // the model may only skip the card for a change his own message orders (sayso.ts)
+    const may = !asked?.input?.apply_now || mayApply(store.db, day, chat, asked.tool, asked.input);
+    const action = may ? asked : { ...asked, input: { ...asked.input, apply_now: false } };
+    let r = runAction(store, day, action);
+    if (r.once) { // this device couldn't store it: find out now whether the cloud has it, before anyone is told
+      await store.syncNow();
+      if (store.saved) r = { undo: r.undo, ...r.once };
+    }
     if (r.note) turn.notes.push(r.note);
     if (r.undo) turn.undos.push(r.undo);
     turn.suggested ||= r.status === "suggested";
-    turn.felt ||= action?.tool === "log_feel" && r.status === "applied";
+    turn.felt ||= action?.tool === "log_feel" && (r.status === "applied" || r.status === "pending");
     return r;
+  };
+  const DOUBTFUL: Partial<Record<ActionResult["status"], string>> = {
+    suggested: "the plan change is a suggestion until you accept it", error: "one change was not saved", pending: "one change is " + ON_SCREEN,
   };
   let resume: unknown, results: { id?: string; content: string; is_error: boolean }[] | undefined;
   for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -320,13 +316,17 @@ export async function chatTurn(store: Store, day: string, opts: { tone?: string;
     if (!out) break; // the actions ran; only the closing words are missing
     if (!out.pending) {
       for (const action of out.actions || []) {
-        const r = act(action);
-        if (r.status === "suggested" || r.status === "error") unsaid.push(r.status === "suggested" ? "the plan change is a suggestion until you accept it" : "one change was not saved");
+        const doubt = DOUBTFUL[(await act(action)).status];
+        if (doubt) unsaid.push(doubt);
       }
       turn.reply = out.reply + (unsaid.length ? "\n\nTo be clear: " + [...new Set(unsaid)].join(", and ") + "." : "");
       return turn;
     }
-    results = (out.actions || []).map((a) => { const r = act(a); return { id: a?.id, content: r.tell, is_error: r.status === "error" || r.status === "none" }; });
+    results = [];
+    for (const a of out.actions || []) { // in order: a later call may build on an earlier one
+      const r = await act(a);
+      results.push({ id: a?.id, content: r.tell, is_error: r.status === "error" || r.status === "none" });
+    }
     resume = out.resume;
   }
   turn.reply = turn.notes.length ? "I lost the connection before I could finish my answer. Here is what happened in the app:" : "I lost the connection before I could finish my answer. Nothing was changed.";

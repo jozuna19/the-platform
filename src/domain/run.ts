@@ -2,7 +2,7 @@
  * readiness and shoes. Ported from the classic app. */
 import type { Activity, Doc, Health, PlanEdit, PlannedRun, Race, RunProfile, RunType, Shoe, Step, Strava } from "../data/types";
 import type { Store } from "../data/store";
-import { addDays, dowOf, gapDays, mondayOf } from "./dates";
+import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf } from "./dates";
 import { isSplitRunDow, runRoles, splitDay, splitRunDays, splitRunSchedule } from "./program";
 import { chosenKind } from "./training";
 
@@ -222,8 +222,13 @@ export function planPhase(db: Doc, w: number): string {
 /* The next three write to the document only; editPlan and moveRun below also save it. */
 export function setRun(db: Doc, d: string, change: PlanEdit) {
   db.runPlan ||= {};
-  if (change === null || change.removed) { db.runPlan[d] = { ...change, removed: true }; return; }
   const cur = planFor(db, d);
+  if (change === null || change.removed) {
+    // a skipped run keeps what it was: for a run of his own, or an edited one, nothing else remembers it
+    const was = change?.skipped && cur ? { type: cur.type, mi: cur.mi, note: cur.note, steps: copySteps(cur.steps) } : {};
+    db.runPlan[d] = { ...change, ...was, removed: true };
+    return;
+  }
   const edit: Exclude<PlanEdit, null | { removed: true }> = {
     type: change.type || cur?.type || "easy",
     mi: change.mi != null ? +change.mi : cur?.mi || 3,
@@ -232,23 +237,33 @@ export function setRun(db: Doc, d: string, change: PlanEdit) {
   if (change.steps !== undefined) edit.steps = change.steps;
   db.runPlan[d] = edit;
 }
-export function shiftRun(db: Doc, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}) {
-  const cur = planFor(db, from);
-  if (!cur || from === to) {
-    if (cur) setRun(db, from, change);
-    return;
-  }
-  const type = change.type || cur.type;
-  setRun(db, from, { removed: true, movedTo: to });
-  setRun(db, to, {
-    type, mi: change.mi ?? cur.mi, note: change.note ?? cur.note,
-    steps: type === cur.type && cur.steps?.length ? cur.steps.map((x) => ({ ...x })) : null,
-  });
+const copySteps = (steps?: Step[] | null) => (steps?.length ? steps.map((x) => ({ ...x })) : null);
+/* Moves the run on `from` to `to`. A run already there trades places with it, so no session is lost. The workout's
+ * steps go along only while they still add up: another kind of run or another length drops them. False when there
+ * is nothing to move or the day is race day, and then nothing changes. */
+export function shiftRun(db: Doc, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}): boolean {
+  const cur = planFor(db, from), there = from === to ? null : planFor(db, to);
+  if (!cur || there?.type === "race") return false;
+  const type = change.type || cur.type, mi = change.mi ?? cur.mi;
+  setRun(db, to, { type, mi, note: change.note ?? cur.note, steps: type === cur.type && mi === cur.mi ? copySteps(cur.steps) : null });
+  if (from !== to) setRun(db, from, there ? { type: there.type, mi: there.mi, note: there.note, steps: copySteps(there.steps) } : { removed: true, movedTo: to });
+  return true;
+}
+/* Did this day's run get here by hand: moved from another day, added, or made another kind of run? Fewer miles or
+ * a new note on a run that was already here isn't that. */
+export function wasMoved(db: Doc, k: string): boolean {
+  const o = db.runPlan?.[k];
+  if (!o || o.removed) return false;
+  const base = basePlan(db).find((p) => p.d === k);
+  return !base || (!!o.type && o.type !== base.type);
 }
 export const editPlan = (store: Store, d: string, change: PlanEdit) => store.update((db) => setRun(db, d, change));
-/* Moves a planned run to another day, keeping its structured workout (unless the type changes). */
-export const moveRun = (store: Store, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}) =>
-  store.update((db) => shiftRun(db, from, to, change));
+/* shiftRun, saved. False when that can't be done. */
+export function moveRun(store: Store, from: string, to: string, change: { type?: RunType; mi?: number; note?: string } = {}): boolean {
+  let moved = false;
+  store.update((db) => { moved = shiftRun(db, from, to, change); });
+  return moved;
+}
 export const planLabel = (p: PlannedRun) =>
   p.type === "race" ? p.note || "Race" : (p.steps && p.type !== "easy" && p.type !== "shake" && p.note ? p.note : (RUN_TYPE[p.type] || RUN_TYPE.easy).n) + " " + p.mi + " mi";
 export const planShort = (p: PlannedRun) =>
@@ -573,8 +588,8 @@ export function regenerate(db: Doc, strava: Strava, today: string) {
   alignProfileToSplit(db);
   db.genPlan = genRunPlan(db, strava, today, db.runProfile);
   Object.keys(db.runPlan || {}).forEach((d) => { if (d >= today) db.runPlan[d] = null; });
-  // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and the
-  // red-recovery downgrade can apply to the new plan
+  // today's recovery swap was an edit to the old plan; null (not delete) so the clear syncs and a red
+  // recovery can be asked about again for the new plan
   if (db.readyApplied?.[today]) db.readyApplied[today] = null;
   db.runProfile.builtAt = Date.now();
   return db.genPlan.length;
@@ -646,15 +661,6 @@ export function undoSwap(store: Store, today: string) {
   store.db.readyApplied![today] = { undone: true, from: a.from };
   editPlan(store, today, a.from);
 }
-/* a hard day on red recovery becomes easy, once; never rewrites a plan that may be stale */
-export function autoDowngrade(store: Store, today: string) {
-  if (!store.strava.fetchedAt || (store.connected() && !store.synced)) return false;
-  const p = planFor(store.db, today);
-  if (!p || !HARD[p.type] || planDone(store.strava, p) || store.db.readyApplied?.[today]) return false;
-  if (readiness(store.health, store.strava, today).level !== "red") return false;
-  swapToEasy(store, today, "auto-swapped: recovery is red today");
-  return true;
-}
 
 /* ---------- shoes ---------- */
 const DEFAULT_SHOES: Shoe[] = [
@@ -669,10 +675,8 @@ export function editShoes(store: Store, fn: (shoes: Shoe[], db: Doc) => void) {
     fn(db.shoes, db);
   });
 }
-/* local wall-clock "YYYY-MM-DDTHH:MM", comparable with a Strava start_date_local */
-export const wallNow = (now = new Date()) =>
-  now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0") +
-  "T" + String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+/* New York wall-clock "YYYY-MM-DDTHH:MM", comparable with a Strava start_date_local */
+export const wallNow = (now: number | Date = new Date()) => dayKey(now) + "T" + clockTime(now);
 /* Makes `id` the default pair from `at` on. Runs before that keep the pair that was the default then:
  * a new default never takes over his history. */
 export function setDefaultShoe(db: Doc, id: string | null, at = wallNow()) {
@@ -711,7 +715,7 @@ export function shoeMiles(db: Doc, strava: Strava) {
 /* Strava's local start ends in a misleading "Z", and Safari can't parse Health Auto Export's
  * "2026-12-28 07:00:00 -0500", so compare wall-clock digits instead of instants. */
 export function wallTime(s?: string) { const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(s || ""); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : NaN; }
-export function healthWallTime(s?: string) { if (!/Z$/.test(s || "")) return wallTime(s); const d = new Date(s!); return d.getTime() - d.getTimezoneOffset() * 60000; }
+export function healthWallTime(s?: string) { if (!/Z$/.test(s || "")) return wallTime(s); const at = Date.parse(s!); return isNaN(at) ? NaN : wallTime(wallNow(at)); }
 export function appleMatch(health: Health, date: string, startIso?: string) {
   const t0 = wallTime(startIso);
   let best: { w: NonNullable<Health[string]["workouts"]>[number]; dt: number } | null = null;

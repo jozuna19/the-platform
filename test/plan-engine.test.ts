@@ -125,7 +125,7 @@ describe("field sports and heavy legs", () => {
     expect(sessionFor(store.db, addDays(monday, 7)).exercises.map((x) => x.target)).toEqual(before); // one day only
   });
   test("soccer with nothing hard after it changes nothing", () => {
-    expect(ids(withActs([...done(WED), soccer(THU)]), THU)).toEqual([]);
+    expect(ids(withActs([...done(WED), soccer(THU, "17:00", 60)]), THU)).toEqual([]); // the long run is 37 hours away
   });
   test("soccer from the Apple Watch counts the same", async () => {
     const data = new Map([["platform.v2", JSON.stringify(doc({ runProfile: profile(), genPlan: plan() }))], ["platform.cfg", JSON.stringify({ url: "https://api.test", tok: "t" })]]);

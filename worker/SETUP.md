@@ -30,6 +30,12 @@ npx wrangler deploy
 Gives you a URL like `https://the-platform-api.<subdomain>.workers.dev`.
 That URL + the APP_TOKEN get wired into the app.
 
+**Releasing app build 62 or later: deploy the Worker first, then the app.** Build 62 sends a new
+`X-App-Version` header with every save. An older Worker doesn't allow that header, so the browser
+blocks the save and sync fails until the Worker is deployed. Data stays on the phone meanwhile.
+After both are out, a phone or tab still on an older build can't save once the weekly split or a
+lift day has been edited (it gets a 426). It catches up by itself after the app updates.
+
 ## 5. Smoke test
 ```bash
 TOK="<your APP_TOKEN>"

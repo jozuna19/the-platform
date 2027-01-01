@@ -200,6 +200,9 @@ function cleanSplit(d){
     if(!isObj(e)){ out[i]=clone(DEFAULT_SPLIT[i]); continue; }
     if(!(str(e.lift)&&LIFT_ID.test(e.lift))) e.lift=null;
     if(!(str(e.run)&&own(RUN_ROLES,e.run))) e.run="none";
+    // when he made it a quality day, and the other quality days he knew of (see twoQualityDays in src/domain/adapt.ts)
+    var q=e.quality;
+    if("quality" in e&&!(e.run==="quality"&&isObj(q)&&typeof q.ts==="number"&&isFinite(q.ts)&&Array.isArray(q.with))) delete e.quality;
     out[i]=cleanTs(e);
   }
   d.split=out;
@@ -234,7 +237,28 @@ function mergeStamped(base,mine,theirs){
   if(ts==="accepted"&&ms==="dismissed") return theirs;
   var tm=(isObj(mine)&&num(mine.ts))||0, tt=(isObj(theirs)&&num(theirs.ts))||0;
   if(tm!==tt) return tm>tt?mine:theirs;
+  // a lift adjustment taken back leaves {cleared:true, ts}: in a tie, taking it back wins
+  var cm=isObj(mine)&&mine.cleared===true, ct=isObj(theirs)&&theirs.cleared===true;
+  if(cm!==ct) return cm?mine:theirs;
   return json(mine)>=json(theirs)?mine:theirs;
+}
+/* A card whose changes can't be read is dropped; the words around them only get defaults. */
+function cleanSuggestion(x){
+  if(!isObj(x)||!str(x.status)||!str(x.title)||!Array.isArray(x.changes)||!x.changes.length) return false;
+  if(!x.changes.every(function(c){ return isObj(c)&&str(c.op); })) return false;
+  if(!str(x.reason)) x.reason="";
+  if(!str(x.created)) x.created="";
+  x.ts=num(x.ts)||0;
+  return true;
+}
+function cleanResolved(x){ if(!isObj(x)||!str(x.status)) return false; x.ts=num(x.ts)||0; return true; }
+/* how he felt: a mood word or null, and a list of tags */
+function cleanFeel(x){
+  if(x===null) return true;
+  if(!isObj(x)) return false;
+  if("mood" in x&&!str(x.mood)) x.mood=null;
+  if("tags" in x) x.tags=Array.isArray(x.tags)?x.tags.filter(str):[];
+  return true;
 }
 /* suggestions and answers are kept as a window of the newest, the same on every device */
 var SUGGESTIONS_MAX=40, RESOLVED_MAX=300;
@@ -348,11 +372,12 @@ function normalize(d){
     }
   });
   cleanMap(d.dtype,function(v){ return v==="train"||v==="rest"; });
-  cleanMap(d.suggestions,function(x){ return isObj(x)&&Array.isArray(x.changes)&&str(x.status); });
-  cleanMap(d.resolved,function(x){ return isObj(x)&&str(x.status); });
+  cleanMap(d.suggestions,cleanSuggestion);
+  cleanMap(d.resolved,cleanResolved);
+  cleanMap(d.feel,cleanFeel);
   newest(d.suggestions,SUGGESTIONS_MAX);
   newest(d.resolved,RESOLVED_MAX);
-  ["feel","coachToday","runPlan","races","liftPlan"].forEach(function(k){ cleanMap(d[k],orNull); });
+  ["coachToday","runPlan","races","liftPlan"].forEach(function(k){ cleanMap(d[k],orNull); });
   cleanMap(d.stack,isObj);
   Object.keys(d.stack).forEach(function(day){ cleanStackDay(d.stack[day]); });
   if(!isObj(d.meta)) d.meta={};
@@ -484,6 +509,34 @@ function cardSets(d){
   d.lifts.forEach(function(x){ if(hasId(x)){ var k=x.d+"|"+x.lift.toLowerCase(); n[k]=(n[k]||0)+1; } });
   return n;
 }
+/* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
+ * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
+ * nowhere on its day. The card comes back from the copy that still has it (the later one, if both do), else it is
+ * made from the sets. Its rev is one past the tombstone, so every device gets the same record and keeps it. */
+function keepCards(doc,mine,theirs,ctx){
+  doc.lifts.forEach(function(x){
+    var day=own(doc.log,x.d)?doc.log[x.d]:null;
+    if(!hasId(x)||!isObj(day)) return;
+    var name=x.lift.toLowerCase(), at=ctx.deleted["log."+x.d+".exercises|"+name+"#0"];
+    var named=function(z){ return exerciseKey(z)===name; };
+    if(at===undefined||(day.exercises||[]).some(named)) return;
+    var place=(day.exercises||[]).length, card=null;
+    [mine,theirs].forEach(function(d){
+      var list=(own(d.log,x.d)&&d.log[x.d].exercises)||[], y=list.filter(named)[0];
+      if(!y) return;
+      var later=!card?1:editedAt(y)-editedAt(card)||(json(y)>json(card)?1:-1);
+      if(later>0){ card=y; place=list.indexOf(y); }
+    });
+    if(card) card=clone(card);
+    else{
+      var n=doc.lifts.filter(function(y){ return hasId(y)&&y.d===x.d&&y.lift.toLowerCase()===name; }).length;
+      card={name:x.lift,target:n,done:n};
+    }
+    card.rev=at+1;
+    day.exercises=(day.exercises||[]).slice();
+    day.exercises.splice(Math.min(place,day.exercises.length),0,card);
+  });
+}
 /* An exercise's done count is its card's sets plus, on older days, checkmarks with no set behind them. Merged as
  * a plain number it drifts from the sets: two devices that each delete (or log) a set both say "one less".
  * So only the checkmark part merges as a number, and the sets that survived the merge are counted. */
@@ -507,6 +560,7 @@ function mergeDocs(base,mine,theirs,preferMine){
   var deleted=tombstones(mine.meta.deleted,theirs.meta.deleted);
   var ctx={preferMine:preferMine,deleted:deleted};
   var doc=clone(merge(base||undefined,mine,theirs,"",ctx)); // a copy: countSets must not change its inputs
+  keepCards(doc,mine,theirs,ctx);
   countSets(doc,base,mine,theirs,ctx);
   doc.meta.deleted=deleted;
   // coach cards are a short-lived cache; without this, pruned days would keep coming back

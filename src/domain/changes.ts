@@ -6,17 +6,17 @@
 import type { Change, DayKind, Doc, PlannedRun, ProgramEdit, ProgramItem, Race, RunRole, Strava, Targets } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
-import { niceDate } from "./dates";
+import { addDays, fromIso, niceDate } from "./dates";
 import { stepGoal, targetsFor } from "./food";
-import { DOW_NAMES, isActiveDay, kindInfo, liftDays, splitDay, WEEK_ORDER } from "./program";
+import { DOW_NAMES, findDay, findRemovedDay, isActiveDay, kindInfo, liftDays, splitDay, WEEK_ORDER } from "./program";
 import {
-  allPlan, curZones, DIST_M, distMi, fitBasis, goalRace, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
-  RUN_TYPE, runFitness, setRun, shiftRun, zoneTxt,
+  allPlan, curZones, DIST_M, distMi, fitBasis, goalRace, hms, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
+  RUN_TYPE, runFitness, setRun, shiftRun, stepTxt, zoneTxt,
 } from "./run";
-import { allItems, liftKey, plannedKind, prefill, sessionFor } from "./training";
+import { allItems, liftEdit, liftKey, plannedKind, prefill, prefillText, PRIORITY, schemeTarget, sessionFor } from "./training";
 
 const clone = <T>(x: T): T => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
-export const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + "T12:00:00").getTime());
+export const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(fromIso(s).getTime());
 
 /* what a change can touch: whole fields, or one key of a map */
 const MAPS = ["split", "programs", "runPlan", "liftPlan", "races", "readyApplied"] as const;
@@ -107,6 +107,29 @@ function setSplit(db: Doc, dow: number, next: { lift?: DayKind | null; run?: Run
   if (!lift && run === "none") lift = "rest";
   db.split[dow] = { lift, run, ts };
 }
+/* After a list of split changes: each new quality day notes the others it now shares the week with, so a second
+ * one he chose can be told from a second one that two devices made between them. */
+function noteQualityDays(a: Doc, b: Doc, ts: number) {
+  const days = WEEK_ORDER.filter((d) => b.split[d].run === "quality");
+  for (const d of days) {
+    const quality = a.split[d].run === "quality" ? a.split[d].quality : { ts, with: days.filter((x) => x !== d) };
+    if (quality) b.split[d].quality = quality;
+  }
+}
+/* A new lift day, or one he had removed, back with its own exercises (or the ones given). A day he has is never
+ * overwritten: it can only be put on a weekday. */
+function addDay(db: Doc, c: Extract<Change, { op: "addDay" }>, ts: number): string {
+  if (!Sync.LIFT_ID.test(c.id) || c.id === "rest" || c.id === "soccer") refuse("That lift day can't be created.");
+  const active = isActiveDay(db, c.id) ? c.id : findDay(db, c.name);
+  if (active) return c.items.length ? refuse(haveDay(db, active)) : active;
+  const id = findRemovedDay(db, c.name) ?? c.id, old = has(db.programs, id) ? db.programs[id] : undefined;
+  const name = dayName(db, old?.name ?? c.name, id), items = c.items.length ? c.items.map((x) => newItem(db, x, ts)) : old?.items || [];
+  if (!items.length) refuse(name + " needs at least one exercise.");
+  if (new Set(items.map((x) => liftKey(x.name))).size < items.length) refuse(name + " lists the same exercise twice.");
+  db.programs[id] = { name, items, ...(old?.focus ? { focus: old.focus } : {}), ts };
+  return id;
+}
+export const haveDay = (db: Doc, id: string) => "Already have " + db.programs[id].name + ". Use edit_program, or pick a different name.";
 
 const LIMITS: Record<keyof Targets, [string, number, number]> = {
   cal: ["Calories", 1200, 6000], p: ["Protein", 50, 400], c: ["Carbs", 0, 900], f: ["Fat", 15, 300], fib: ["Fiber", 0, 120],
@@ -164,7 +187,7 @@ function editLift(db: Doc, c: Extract<Change, { op: "lift" }>, today: string, ts
   const d = upcoming(c.date, today);
   if (db.log[d]?.exercises?.length || db.log[d]?.kind || db.log[d]?.finished) refuse("The session on " + niceDate(d) + " is already started.");
   if (c.kind && c.kind !== "rest" && !isActiveDay(db, c.kind)) refuse("There is no lift day called \"" + c.kind + "\". The days are " + dayList(db) + ".");
-  const edit = { ...(db.liftPlan[d] || {}), ts };
+  const edit = { ...(liftEdit(db, d) || {}), ts };
   if (c.kind) edit.kind = c.kind;
   if (c.drop) edit.drop = Math.min(3, Math.max(1, Math.round(c.drop)));
   if (c.wt) edit.wt = { ...(edit.wt || {}), ...c.wt };
@@ -206,21 +229,15 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
       switch (c.op) {
         case "split": splitChanges(); setSplit(next, c.dow, c, ts); break;
         case "addDay": {
-          // an id he already has (even a removed day) is that day, brought back or given these exercises
-          if (!Sync.LIFT_ID.test(c.id) || c.id === "rest" || c.id === "soccer") refuse("That lift day can't be created.");
-          const old = has(next.programs, c.id) ? next.programs[c.id] : undefined, name = dayName(next, c.name, c.id);
-          const items = c.items.length ? c.items.map((x) => newItem(next, x, ts)) : old?.items || [];
-          if (!items.length) refuse(name + " needs at least one exercise.");
-          if (new Set(items.map((x) => liftKey(x.name))).size < items.length) refuse(name + " lists the same exercise twice.");
-          next.programs[c.id] = { name, items, ts };
-          if (c.dow != null) { splitChanges(); setSplit(next, c.dow, { lift: c.id }, ts); }
+          const id = addDay(next, c, ts);
+          if (c.dow != null) { splitChanges(); setSplit(next, c.dow, { lift: id }, ts); }
           break;
         }
         case "removeDay": {
           if (!isActiveDay(next, c.id)) refuse("There is no lift day called \"" + c.id + "\". The days are " + dayList(next) + ".");
           splitChanges();
           for (const d of WEEK_ORDER) if (next.split[d].lift === c.id) setSplit(next, d, { lift: null }, ts);
-          for (const d of Object.keys(next.liftPlan)) if (d >= today && next.liftPlan[d]?.kind === c.id) next.liftPlan[d] = null;
+          for (const d of Object.keys(next.liftPlan)) if (d >= today && next.liftPlan[d]?.kind === c.id) next.liftPlan[d] = { cleared: true, ts };
           next.programs[c.id] = { ...next.programs[c.id], removed: true, ts };
           break;
         }
@@ -253,6 +270,7 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
     if (week) {
       const long = WEEK_ORDER.filter((d) => next.split[d].run === "long");
       if (long.length > 1) refuse("The week can hold one long run. " + long.map((d) => DOW_NAMES[d]).join(" and ") + " are both set to long, so change one of them too.");
+      noteQualityDays(db, next, ts);
       if (!rebuilt) migrateRunPlanToSplit(next, today, strava); // coming runs move to their new days
     }
   } catch (e) {
@@ -261,7 +279,20 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
   }
   const patch = diff(db, next);
   const lines = describe(db, next, strava, today);
-  return lines.length ? { ok: true, next, patch, lines } : { ok: false, error: "The plan already looks like that, so there is nothing to change." };
+  if (!lines.length && !patch.some((p) => matters(db, next, p))) return { ok: false, error: "The plan already looks like that, so there is nothing to change." };
+  return { ok: true, next, patch, lines: lines.length ? lines : [{ area: "week", label: "Plan details", from: "", to: "Updated" }] };
+}
+/* Does this part of the patch change anything he would see or that later steps read? Edit times and other
+ * bookkeeping don't count, nor does writing down a run or a lift day the plan already has on that date. */
+const BOOKKEEPING = new Set(["ts", "wtAt", "schemeAt", "builtAt", "kept", "roles", "quality", "edited"]);
+const bare = (x: unknown) => JSON.parse(JSON.stringify(x ?? null, (k, v) => (BOOKKEEPING.has(k) ? undefined : v)));
+function matters(a: Doc, b: Doc, p: Patch): boolean {
+  const differ = (x: unknown, y: unknown) => !Sync.same(bare(x), bare(y));
+  const run = (db: Doc) => { const r = planFor(db, p.key!); return r && [r.type, r.mi, r.note || "", r.steps?.length ? r.steps : null]; };
+  if (p.field === "runPlan") return differ(run(a), run(b));
+  if (p.field === "liftPlan") return differ(sessionFor(a, p.key!), sessionFor(b, p.key!));
+  if (p.field === "split") return differ(splitDay(a, +p.key!), splitDay(b, +p.key!));
+  return p.field !== "readyApplied" && differ(p.before, p.after);
 }
 
 function diff(a: Doc, b: Doc): Patch[] {
@@ -275,6 +306,7 @@ function diff(a: Doc, b: Doc): Patch[] {
 
 /* ---------- before and after, in plain words ---------- */
 const itemText = (x: ProgramItem) => x.scheme + (x.wt ? " @ " + x.wt + " lb" : "");
+const musclesText = (x: ProgramItem) => x.muscles?.map((m) => PRIORITY.find((p) => p.key === m)?.name ?? m).join(", ") || "Decided by its name";
 const runText = (p: PlannedRun | null | undefined) => (p ? planLabel(p) : "No run");
 const SHOWN_RUNS = 6;
 
@@ -284,13 +316,24 @@ export function describe(a: Doc, b: Doc, strava: Strava, today: string): Line[] 
   for (const id of Object.keys(b.programs)) {
     const was = has(a.programs, id) && !a.programs[id].removed ? a.programs[id] : null, is = b.programs[id];
     if (!was && is.removed) continue;
-    if (!was) { line("lift", "New lift day: " + is.name, "—", is.items.map((x) => x.name + " " + itemText(x)).join(", ")); continue; }
+    if (!was) { line("lift", (has(a.programs, id) ? "Lift day back: " : "New lift day: ") + is.name, "—", is.items.map((x) => x.name + " " + itemText(x)).join(", ")); continue; }
     if (is.removed) { line("lift", was.name + " day", "In your program", "Removed"); continue; }
     line("lift", "Lift day name", was.name, is.name);
     const left = was.items.filter((x) => !is.items.some((y) => liftKey(y.name) === liftKey(x.name)));
     for (const [i, y] of is.items.entries()) {
       const x = was.items.find((z) => liftKey(z.name) === liftKey(y.name));
-      if (x) { line("lift", is.name + " · " + y.name, itemText(x), itemText(y)); continue; }
+      if (x) {
+        const label = is.name + " · " + y.name, [from, to] = [itemText(x), itemText(y)];
+        line("lift", label, from, to);
+        line("lift", label + " counts toward", musclesText(x), musclesText(y));
+        if (from !== to || y.wtAt === x.wtAt) continue;
+        // the number in the program is the same, but the next session starts at it again instead of at his last sets
+        const soon = (db: Doc, z: ProgramItem) => prefillText(db, { name: z.name, scheme: z.scheme, target: schemeTarget(z.scheme), done: 0 }, addDays(today, 1), id);
+        const [now, then] = [soon(a, x), soon(b, y)];
+        if (now !== then) line("lift", label + ", next session", now, then);
+        else if (x.est && !y.est) line("lift", label, from + " (a guess)", to);
+        continue;
+      }
       // a swap keeps the place in the list, so it reads as one line
       const swapped = left.find((z) => was.items.indexOf(z) === i);
       if (swapped) left.splice(left.indexOf(swapped), 1);
@@ -301,9 +344,16 @@ export function describe(a: Doc, b: Doc, strava: Strava, today: string): Line[] 
   for (const d of WEEK_ORDER) line("week", "Every " + DOW_NAMES[d], splitDay(a, d).text, splitDay(b, d).text);
 
   const byDate = (db: Doc) => new Map(allPlan(db).filter((p) => p.d >= today).map((p) => [p.d, p]));
-  const was = byDate(a), is = byDate(b);
-  const runs: Line[] = [...new Set([...was.keys(), ...is.keys()])].sort()
-    .map((d) => ({ area: "run" as const, label: niceDate(d), from: runText(was.get(d)), to: runText(is.get(d)) })).filter((x) => x.from !== x.to);
+  const was = byDate(a), is = byDate(b), za = curZones(a, strava, today), zb = curZones(b, strava, today);
+  const runLine = (d: string): Line => {
+    const p = was.get(d), q = is.get(d), at = { area: "run" as const, label: niceDate(d) }, [from, to] = [runText(p), runText(q)];
+    if (from !== to || !p || !q || Sync.same(clone(a.runPlan[d] ?? null), clone(b.runPlan[d] ?? null))) return { ...at, from, to };
+    // an edit that keeps the type and miles: say what it does change
+    if ((p.note || "") !== (q.note || "")) return { ...at, label: at.label + " note", from: p.note || "None", to: q.note || "None" };
+    const steps = (x: PlannedRun, z: typeof za) => (x.steps?.length ? x.steps.map((s) => stepTxt(s, z)).join(", ") : "No set workout");
+    return { ...at, label: at.label + " workout", from: steps(p, za), to: steps(q, zb) };
+  };
+  const runs: Line[] = [...new Set([...was.keys(), ...is.keys()])].sort().map(runLine).filter((x) => x.from !== x.to);
   out.push(...runs.slice(0, SHOWN_RUNS));
   if (runs.length > SHOWN_RUNS) out.push({ area: "run", label: "Later", from: "", to: (runs.length - SHOWN_RUNS) + " more runs change through " + runs[runs.length - 1].label });
 
@@ -317,9 +367,16 @@ export function describe(a: Doc, b: Doc, strava: Strava, today: string): Line[] 
       if (y) line("lift", niceDate(d) + " · " + x.name, load(a, y), load(b, x));
     }
   }
-  const za = curZones(a, strava, today), zb = curZones(b, strava, today);
   line("run", "Easy pace", zoneTxt("E", za), zoneTxt("E", zb));
   line("run", "Threshold pace", zoneTxt("T", za), zoneTxt("T", zb));
+  if (a.runProfile && b.runProfile) {
+    const [p, q] = [a.runProfile, b.runProfile], goal = (x: typeof p) => (x.goalSec ? hms(x.goalSec) : "Best effort");
+    line("run", "Goal time", goal(p), goal(q));
+    line("run", "Current weekly miles", p.weeklyMi + " mi", q.weeklyMi + " mi");
+    line("run", "Longest recent run", p.longMi + " mi", q.longMi + " mi");
+    line("run", "Build", p.push ? "Push" : "Steady", q.push ? "Push" : "Steady");
+    line("run", "Paces based on", p.ref?.label || "Nothing yet", q.ref?.label || "Nothing yet");
+  }
 
   const unit: [keyof Targets, string, string][] = [["cal", "Calories", " kcal"], ["p", "Protein", " g"], ["c", "Carbs", " g"], ["f", "Fat", " g"], ["fib", "Fiber", " g"]];
   for (const [key, label, u] of unit) {
@@ -336,7 +393,8 @@ export function describe(a: Doc, b: Doc, strava: Strava, today: string): Line[] 
 
 /* ---------- saving and undoing ---------- */
 export interface Undo { label: string; patch: Patch[]; suggestion?: string; at: number }
-export type Saved = { ok: true; lines: Line[]; undo: Undo } | { ok: false; error: string };
+/* pending: this device couldn't store it and the cloud hasn't confirmed it, so it is on this screen only */
+export type Saved = { ok: true; lines: Line[]; undo: Undo; pending: boolean } | { ok: false; error: string };
 
 function write(db: Doc, field: string, key: string | undefined, value: unknown) {
   const d = db as any;
@@ -345,13 +403,15 @@ function write(db: Doc, field: string, key: string | undefined, value: unknown) 
 }
 const read = (db: Doc, p: Patch): unknown => { const f = (db as any)[p.field]; return p.key === undefined ? f : f && has(f, p.key) ? f[p.key] : undefined; };
 
-/* Saves, and says whether it really is saved: on a device whose storage is full and that has no cloud copy,
- * a change would be gone on the next launch, so it is put back and reported as not saved. */
-function commit(store: Store, apply: (db: Doc) => void, revert: (db: Doc) => void): string | null {
+/* Saves, and says whether it really is saved. On a device whose storage is full a change would be gone on the
+ * next launch: with no cloud copy it is put back and reported as not saved, and with one it is "pending" until the
+ * cloud confirms it (store.saved). Having sync set up is not a save. */
+function commit(store: Store, apply: (db: Doc) => void, revert: (db: Doc) => void): "saved" | "pending" | "failed" {
   store.update(apply);
-  if (!store.storageError || store.connected()) return null;
+  if (store.saved) return "saved";
+  if (store.connected()) return "pending";
   store.update(revert);
-  return "This device couldn't save it: its storage is full.";
+  return "failed";
 }
 
 /* Applies the changes and saves them. `suggestion` is the card this answers, marked accepted in the same save. */
@@ -359,7 +419,7 @@ export function applyChanges(store: Store, today: string, changes: Change[], lab
   const plan = planChanges(store.db, store.strava, today, changes);
   if (!plan.ok) return plan;
   const answer = suggestion ? { resolved: store.db.resolved[suggestion], stored: store.db.suggestions[suggestion]?.status } : null;
-  const error = commit(store, (db) => {
+  const outcome = commit(store, (db) => {
     for (const p of plan.patch) write(db, p.field, p.key, clone(p.after));
     if (suggestion) answerSuggestion(db, suggestion, "accepted");
   }, (db) => {
@@ -369,12 +429,13 @@ export function applyChanges(store: Store, today: string, changes: Change[], lab
       if (answer.stored) db.suggestions[suggestion].status = answer.stored;
     }
   });
-  if (error) return { ok: false, error };
-  return { ok: true, lines: plan.lines, undo: { label, patch: plan.patch, suggestion, at: Date.now() } };
+  if (outcome === "failed") return { ok: false, error: "This device couldn't save it: its storage is full." };
+  return { ok: true, lines: plan.lines, undo: { label, patch: plan.patch, suggestion, at: Date.now() }, pending: outcome === "pending" };
 }
 
 /* Puts back what a change replaced. Merging never treats a missing value as a delete, so each old value is
- * written as a new edit: null where there was nothing, and a day that was added is marked removed.
+ * written as a new edit: null where there was nothing ({cleared} for a lift adjustment), and a day that was added is
+ * marked removed.
  * Refuses when something it touched has changed since (another edit, or another device). */
 export function undoChanges(store: Store, u: Undo): { ok: true } | { ok: false; error: string } {
   if (u.patch.some((p) => !Sync.same(clone(read(store.db, p)), p.after))) return { ok: false, error: "The plan has changed since then, so it can't be undone." };
@@ -384,7 +445,7 @@ export function undoChanges(store: Store, u: Undo): { ok: true } | { ok: false; 
       let value = clone(p.before) as any;
       if (p.field === "programs") value = { ...(value ?? { ...(clone(p.after) as object), removed: true }), ts };
       else if (p.field === "split") value = { ...value, ts };
-      else if (p.field === "liftPlan" && value) value = { ...value, ts };
+      else if (p.field === "liftPlan") value = value ? { ...value, ts } : { cleared: true, ts }; // dated, so an old copy elsewhere can't bring it back
       write(db, p.field, p.key, value === undefined ? null : value);
     }
     if (u.suggestion) answerSuggestion(db, u.suggestion, "open");

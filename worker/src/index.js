@@ -4,7 +4,8 @@
  * Routes (all require  Authorization: Bearer <APP_TOKEN>):
  *   GET  /state      -> returns John's saved JSON blob (or {}), revision in the X-State-Rev header
  *   PUT  /state      -> saves the JSON blob (whole-document). Send X-State-Rev to save only if nobody
- *                       saved since that read; a stale revision gets 409 {rev, state} (see state.js)
+ *                       saved since that read; a stale revision gets 409 {rev, state}, and an app build too old
+ *                       for the stored split gets 426 (see state.js)
  *   POST /ai/parse   -> { text } -> parses a spoken/typed food entry into
  *                       structured items via Anthropic (key stays server-side)
  *   POST /ai/today   -> today's run-coach card (headline + why + call) from live data
@@ -23,11 +24,11 @@
  * Secrets: ELEVENLABS_API_KEY (voice). Vars (wrangler.toml): ALLOWED_ORIGIN, AI_MODEL, COACH_MODEL (optional), STRAVA_CLIENT_ID, APP_URL
  */
 
-import { HEALTH_KEY, HealthStore } from "./health.js";
+import { dayInNewYork, HEALTH_KEY, HealthStore } from "./health.js";
 import {
   COACH_SYSTEM, DEBRIEF_SYSTEM, INSIGHTS_SYSTEM, NO_DASHES, PROMPT_VERSION, TODAY_SYSTEM, digestSystem, suggestSystem,
 } from "./prompts.js";
-import { REV_HEADER, StateStore, stateFallback } from "./state.js";
+import { APP_HEADER, REV_HEADER, StateStore, stateFallback } from "./state.js";
 import { CHAT_TOOLS, isClientTool, LEGACY_NOTE, LEGACY_RESULT, LEGACY_TOOLS } from "./tools.js";
 
 export { HealthStore, StateStore };
@@ -41,7 +42,7 @@ function cors(env) {
   return {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
     "Access-Control-Allow-Methods": "GET,PUT,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization," + REV_HEADER,
+    "Access-Control-Allow-Headers": "Content-Type,Authorization," + REV_HEADER + "," + APP_HEADER,
     "Access-Control-Expose-Headers": REV_HEADER,
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
@@ -305,7 +306,7 @@ function runDigest(acts) {
     ftPerMi: mi ? Math.round(rs.reduce((s, a) => s + a.elevFt, 0) / mi) : null, longest: rs.reduce((m, a) => Math.max(m, a.mi), 0) }; };
   return {
     note: "Every run since the start of his Strava history window. eff = meters per heartbeat (higher = fitter). ft/mi = climbing per mile; he trains almost only on hilly park routes (~80-110 ft/mi), so his flat-road race pace runs faster than his training pace at the same effort.",
-    last28: sum(win(0, 28)), prior28: sum(win(28, 56)), thisYear: sum(runs.filter((a) => a.date >= new Date().getFullYear() + "-01-01")),
+    last28: sum(win(0, 28)), prior28: sum(win(28, 56)), thisYear: sum(runs.filter((a) => a.date >= dayInNewYork(now).slice(0, 4) + "-01-01")),
     monthly, runs: rows
   };
 }
@@ -326,7 +327,7 @@ async function runDebrief(env, id, force) {
   return out;
 }
 async function runInsights(env, body, force) {
-  const day = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const day = dayInNewYork(Date.now()); // John's calendar day, in summer and winter time
   const key = "insights:v" + PROMPT_VERSION + ":" + day;
   if (!force) { const c = await env.PLATFORM_STATE.get(key); if (c) return JSON.parse(c); }
   const sa = await stravaActivities(env, 400, false); const dg = sa && sa.acts ? runDigest(sa.acts) : null;
@@ -344,6 +345,7 @@ async function runInsights(env, body, force) {
 
 const MAX_STEPS = 6; // model calls in one exchange, across the rounds with the app
 const UNREPORTED = "NOT SAVED as far as you know: the app did not report back on this call. Tell him it may not have gone through.";
+const CUT_OFF = "My answer got cut off before I could send that to the app, so it was not saved. Ask me again.";
 /* One exchange with the coach. Without `confirm` (an older app) it answers in one go and the app applies
  * `actions` afterwards. With it, a client tool call ends the request as {pending, actions, resume}: the app
  * runs the actions and calls again with the same messages plus {resume, results: [{id, content, is_error}]}. */
@@ -409,10 +411,13 @@ async function chatCoach(body, env) {
     const txt = blocks.filter((b) => b.type === "text" && b.text).map((b) => b.text).join("").replace(/[ \t]+\n/g, "\n").trim();
     const clientCalls = blocks.filter((b) => b.type === "tool_use" && isClientTool(b.name));
     const serverCalls = blocks.filter((b) => b.type === "tool_use" && b.name === "strava_run_detail");
-    const calling = data.stop_reason === "tool_use" && clientCalls.length > 0;
+    const calling = clientCalls.length > 0;
+    // a tool call in a reply that stopped for another reason (too long, refused) is cut off: it is never run
+    const cut = !["tool_use", "pause_turn"].includes(data.stop_reason) && blocks.some((b) => b.type === "tool_use");
     // words written next to a tool call were written before anything was saved, so they are never shown
-    if (txt && !calling) replyParts.push(txt);
+    if (txt && !calling && !cut) replyParts.push(txt);
     stops.push(data.stop_reason + (txt ? "" : ":notext"));
+    if (cut && calling) { replyParts.push(CUT_OFF); break; }
     if (data.stop_reason === "pause_turn") { add("assistant", blocks); continue; }
     if (data.stop_reason !== "tool_use" || (!clientCalls.length && !serverCalls.length)) break;
     // server tools run here and hand real data back to the model

@@ -3,6 +3,7 @@
 import { offerUndo, today, toast, takeBack, undoable, useStore } from "../data/app";
 import { suggestionsFor, type Suggestion } from "../domain/adapt";
 import { answerSuggestion, applyChanges, type Area, type Line } from "../domain/changes";
+import { ON_SCREEN } from "../domain/coachPlan";
 import { useAtom } from "../ui/atom";
 import { Icon } from "../ui/icons";
 import { Card } from "../ui/kit";
@@ -27,7 +28,7 @@ function SuggestionCard({ s }: { s: Suggestion }) {
     const saved = applyChanges(store, now, s.changes, s.title, s.id);
     if (!saved.ok) return toast(saved.error);
     offerUndo([saved.undo]);
-    toast("Plan updated");
+    toast(saved.pending ? "Changed " + ON_SCREEN : "Plan updated");
   };
   const dismiss = () => {
     store.update((db) => answerSuggestion(db, s.id, "dismissed"));
@@ -57,11 +58,11 @@ export function PlanUpdates({ areas, coach }: { areas?: Area[]; coach?: boolean 
 
 /* shown for a minute after a plan change is saved */
 export function UndoBar({ inline }: { inline?: boolean }) {
-  const undo = useAtom(undoable);
+  const store = useStore(), undo = useAtom(undoable);
   if (!undo) return null;
   return (
     <div class="undobar" data-inline={inline || undefined} role="status">
-      <span>Saved: {undo.label}</span>
+      <span>{store.saved ? "Saved: " : "Not saved yet: "}{undo.label}</span>
       <button type="button" class="btn ghost" onClick={takeBack}><Icon name="undo" size={14} />Undo</button>
     </div>
   );

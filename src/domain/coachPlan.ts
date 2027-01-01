@@ -8,15 +8,23 @@ import type { Change, Doc, NewExercise, PriorityMuscle, ProgramEdit, Race, RunRo
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
 import { suggestionsFor } from "./adapt";
-import { applyChanges, isDate, planChanges, type Line, type Undo } from "./changes";
+import { applyChanges, haveDay, isDate, planChanges, type Line, type Undo } from "./changes";
 import { addDays, dowOf, mondayOf } from "./dates";
 import { stepGoal, targetsFor } from "./food";
-import { DOW_NAMES, findDay, isLiftKind, kindInfo, liftDays, newDayId, programItems, splitDay, splitRunDays, splitText, WEEK_ORDER } from "./program";
+import { DOW_NAMES, findDay, findRemovedDay, isLiftKind, kindInfo, liftDays, newDayId, programItems, splitDay, splitRunDays, splitText, WEEK_ORDER } from "./program";
 import { curZones, paceFor, planDone, planFor, planLabel, splitRun, stepTxt, RUN_TYPE } from "./run";
-import { plannedKind, prefill, PRIORITY, sessionFor } from "./training";
+import { liftKey, plannedKind, prefillText, PRIORITY, sessionFor } from "./training";
 
-/* status: applied = changed and saved. suggested = a card is waiting, nothing changed. error = not saved. */
-export interface ActionResult { status: "applied" | "suggested" | "error" | "none"; note: string | null; tell: string; undo?: Undo }
+/* status: applied = changed and saved. pending = changed on this screen, but neither this device nor the cloud has
+ * it yet. suggested = a card is waiting, nothing changed. error = not saved.
+ * once: what to say instead as soon as the cloud confirms it (store.saved), when it wasn't saved at first. */
+export interface ActionResult { status: "applied" | "pending" | "suggested" | "error" | "none"; note: string | null; tell: string; undo?: Undo; once?: Pick<ActionResult, "status" | "note" | "tell"> }
+export const ON_SCREEN = "on this screen only until sync works";
+/* `done` is how a saved change reads. Not saved yet, it says that instead, and keeps `done` for later. */
+export const unlessPending = (pending: boolean, done: ActionResult, what: string): ActionResult => (!pending ? done : {
+  status: "pending", note: "Not saved yet, " + ON_SCREEN + ": " + what, undo: done.undo, once: { status: done.status, note: done.note, tell: done.tell },
+  tell: "NOT SAVED YET. This phone's storage is full and the cloud has not confirmed it, so it is " + ON_SCREEN + ": " + what + ". Tell him that. Do not say it is saved, changed or done.",
+});
 
 export const PLAN_TOOLS = [
   "edit_split", "edit_program", "add_training_day", "remove_training_day", "rename_training_day", "set_targets",
@@ -70,20 +78,22 @@ function toChanges(db: Doc, tool: string, input: any): Request {
     case "edit_program": {
       const id = dayOf(db, input.day), items = programItems(db, id);
       const edits: ProgramEdit[] = list(input.changes, "program changes").map((c) => {
-        const current = items.find((x) => x.name.toLowerCase() === String(c?.exercise ?? "").trim().toLowerCase())?.scheme;
+        const current = items.find((x) => liftKey(x.name) === liftKey(String(c?.exercise ?? "")))?.scheme; // "squat" is his Back Squat
         return { action: c?.action, exercise: c?.exercise, with: c?.with, scheme: scheme(c || {}, current), wt: num(c?.weight), muscles: muscles(c?.muscles) };
       });
       return { title: db.programs[id].name + " program", changes: [{ op: "program", id, edits }] };
     }
     case "add_training_day": {
       const name = String(input.name ?? "").trim() || bad("The new lift day needs a name.");
-      const known = findDay(db, name), items: NewExercise[] = (Array.isArray(input.exercises) ? input.exercises : [])
+      const known = findDay(db, name), gone = known ? null : findRemovedDay(db, name), items: NewExercise[] = (Array.isArray(input.exercises) ? input.exercises : [])
         .map((x: any) => ({ name: String(x?.name ?? ""), scheme: scheme(x || {}), wt: num(x?.weight), muscles: muscles(x?.muscles) }));
-      if (!items.length && !known) bad("The new lift day needs at least one exercise.");
-      const dow = input.weekday == null || input.weekday === "" ? undefined : weekday(input.weekday);
-      const changes: Change[] = [{ op: "addDay", id: known ?? newDayId(db, name), name: known ? db.programs[known].name : name, items, dow }];
+      if (known && items.length) bad(haveDay(db, known) + " To put it on a weekday, use edit_split.");
+      if (!items.length && !known && !gone) bad("The new lift day needs at least one exercise.");
+      const dow = input.weekday == null || input.weekday === "" ? undefined : weekday(input.weekday), id = known ?? gone ?? newDayId(db, name);
+      const called = known || gone ? db.programs[id].name : name;
+      const changes: Change[] = [{ op: "addDay", id, name: called, items, dow }];
       if (input.run != null) changes.push({ op: "split", dow: dow ?? bad("A run needs a weekday."), run: role(input.run) });
-      return { title: (known ? "Lift day: " : "New lift day: ") + name + (dow === undefined ? "" : " on " + DOW_NAMES[dow]), changes };
+      return { title: (known ? "Lift day: " : gone ? "Bring back " : "New lift day: ") + called + (dow === undefined ? "" : " on " + DOW_NAMES[dow]), changes };
     }
     case "remove_training_day": { const id = dayOf(db, input.day); return { title: "Remove " + db.programs[id].name + " day", changes: [{ op: "removeDay", id }] }; }
     case "rename_training_day": {
@@ -157,7 +167,7 @@ export function planAction(store: Store, today: string, tool: string, input: any
   if (input?.apply_now === true) {
     const saved = applyChanges(store, today, req.changes, req.title);
     if (!saved.ok) return failed(saved.error);
-    return { status: "applied", note: "✓ " + req.title + " · " + linesText(saved.lines) + extra, tell: "SAVED. The app now shows: " + linesText(saved.lines) + "." + (req.extra ? " Note: " + req.extra + "." : "") + " Confirm exactly this. He can tap Undo.", undo: saved.undo };
+    return unlessPending(saved.pending, { status: "applied", note: "✓ " + req.title + " · " + linesText(saved.lines) + extra, tell: "SAVED. The app now shows: " + linesText(saved.lines) + "." + (req.extra ? " Note: " + req.extra + "." : "") + " Confirm exactly this. He can tap Undo.", undo: saved.undo }, req.title + " · " + linesText(saved.lines) + extra);
   }
   const plan = planChanges(store.db, store.strava, today, req.changes);
   if (!plan.ok) return failed(plan.error);
@@ -170,20 +180,28 @@ export function planAction(store: Store, today: string, tool: string, input: any
     db.suggestions[id] = { title: req.title, reason: String(input?.reason || "").trim().slice(0, 240) || "Rocky suggested this in your chat.", changes: req.changes, created: today, status: "pending", ts };
     if (answer) db.resolved[id] = { status: "open", ts }; // accepted before, then changed back: ask again
   });
-  if (store.storageError && !store.connected()) {
+  const kept = store.saved;
+  if (!kept && !store.connected()) {
     store.update((db) => { if (before) db.suggestions[id] = before; else delete db.suggestions[id]; });
     return failed("this device's storage is full.");
   }
-  return {
+  const card: ActionResult = {
     status: "suggested", note: "Plan update suggested · " + req.title + extra + " · not applied until you accept it",
     tell: "NOT APPLIED YET. A \"Plan update suggested\" card is waiting for him: " + linesText(plan.lines) + "." + (req.extra ? " Note: " + req.extra + "." : "") + " Say you suggested it and he can accept it on the card. Do not say it is changed, moved, updated or done.",
   };
+  if (kept) return card;
+  return { ...card, note: card.note + " (the card is " + ON_SCREEN + ")", tell: card.tell + " This phone's storage is full, so the card itself is " + ON_SCREEN + ": tell him that too.", once: card };
+}
+/* The id a card for this tool call would have, or null when the call can't be read: the same change proposed
+ * again is the card he is already looking at. */
+export function cardFor(db: Doc, today: string, tool: string, input: any): string | null {
+  try { return suggestionId(toChanges(db, tool, input || {}).changes, today); } catch { return null; }
 }
 
 /* ---------- what the Coach is told about the plan ---------- */
 const load = (wt: number) => (wt ? " @ " + wt + " lb" : "");
-/* The next seven days exactly as the app shows them, from the stored split, programs and run plan. The Coach
- * quotes these numbers; it never works out its own. */
+/* The next seven days exactly as the app shows them, from the stored split, programs and run plan, each lift at the
+ * weight and reps the set logger opens with. The Coach quotes these numbers; it never works out its own. */
 export function next7Days(store: Store, today: string) {
   const { db, strava } = store, zones = curZones(db, strava, today);
   return Array.from({ length: 7 }, (_, i) => {
@@ -191,7 +209,7 @@ export function next7Days(store: Store, today: string) {
     return {
       date: k, weekday: DOW_NAMES[dowOf(k)],
       lift: kind ? kindInfo(db, kind).name : null,
-      exercises: isLiftKind(db, kind) ? session.exercises.map((x) => x.name + " " + (x.scheme || x.target + " sets") + load(prefill(db, x, k, 0).wt) + (x.done ? " (" + x.done + " of " + x.target + " sets done)" : "")) : undefined,
+      exercises: isLiftKind(db, kind) ? session.exercises.map((x) => x.name + " " + prefillText(db, x, k) + (x.done ? " (" + x.done + " of " + x.target + " sets done)" : "")) : undefined,
       run: p ? {
         type: p.type, miles: p.mi, label: planLabel(p), pace: paceFor(p, zones), note: p.note || undefined,
         steps: p.steps?.length ? p.steps.map((s) => stepTxt(s, zones)) : undefined, done: !!planDone(strava, p),

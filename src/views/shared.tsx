@@ -39,7 +39,7 @@ export function ReadinessCard() {
     if (!store.connected()) return null;
     return (
       <Card title="Recovery check">
-        <p class="muted small">Turn this on in Health Auto Export: add <b>Heart Rate Variability, Resting Heart Rate, Sleep Analysis</b> and <b>VO2 Max</b> to the automation that sends your workouts. After one night this card says whether to go hard, and swaps a hard day to easy when recovery is red.</p>
+        <p class="muted small">Turn this on in Health Auto Export: add <b>Heart Rate Variability, Resting Heart Rate, Sleep Analysis</b> and <b>VO2 Max</b> to the automation that sends your workouts. After one night this card says whether to go hard, and when recovery is red on a hard day you get a card suggesting an easy run instead.</p>
       </Card>
     );
   }

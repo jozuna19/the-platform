@@ -43,9 +43,9 @@ const PLAN_TOOLS = [
   planTool("edit_split", "Change his repeating weekly split: which lift day and which run each weekday holds, every week. A weekday can hold a lift and a run together. To MOVE something between weekdays send both days in one call: moving the quality run from Wed to Thu is [{weekday:\"Wed\",run:\"none\"},{weekday:\"Thu\",run:\"quality\"}]. Fields you leave out stay as they are. The week holds one long run. Coming runs are refitted to the new days.", {
     changes: listOf({ weekday: oneOf(WEEKDAYS), lift: str("The name of one of CONTEXT.trainingDays, \"rest\", or \"none\" for no lift."), run: oneOf(RUN_ROLES, "quality is the tempo or interval day") }, ["weekday"]),
   }, ["changes"]),
-  planTool("add_training_day", "Create a NEW named lift day with its own exercises, and optionally put it on a weekday. Use this for a 4th or 5th lift day such as \"Shoulders & Arms\". If a day with that name is already in CONTEXT.trainingDays, that day is used, and any exercises you send replace its list. The weekday keeps its run unless you send run.", {
-    name: str("What the day is called, e.g. Shoulders & Arms"), exercises: listOf(EXERCISE, ["name", "sets", "reps"]), weekday: oneOf(WEEKDAYS, "The weekday it repeats on. Leave out to only create it."), run: oneOf(RUN_ROLES, "Only to change that weekday's run too."),
-  }, ["name", "exercises"]),
+  planTool("add_training_day", "Create a NEW named lift day with its own exercises, and optionally put it on a weekday. Use this for a 4th or 5th lift day he doesn't have yet. A name or id already in CONTEXT.trainingDays is refused when you send exercises: change that day with edit_program, put it on a weekday with edit_split, or pick a different name. To bring back a day he removed, send its name; without exercises it comes back with its own list. The weekday keeps its run unless you send run.", {
+    name: str("What the day is called, e.g. Pump Day"), exercises: listOf(EXERCISE, ["name", "sets", "reps"], "Required for a new day."), weekday: oneOf(WEEKDAYS, "The weekday it repeats on. Leave out to only create it."), run: oneOf(RUN_ROLES, "Only to change that weekday's run too."),
+  }, ["name"]),
   planTool("rename_training_day", "Rename a lift day. Its exercises, weekday and history stay.", { day: str("Current name, from CONTEXT.trainingDays"), name: str("New name") }, ["day", "name"]),
   planTool("remove_training_day", "Remove a whole lift day from his program and from every weekday that uses it. Past workouts stay. To only free up one weekday, use edit_split with lift \"none\" instead.", { day: str("Name, from CONTEXT.trainingDays") }, ["day"]),
   planTool("edit_program", "Change the exercises of one lift day, for every future session of it: add or remove an exercise, swap one for another, or set sets, reps or weight.", {
@@ -58,7 +58,7 @@ const PLAN_TOOLS = [
   planTool("set_targets", "Change his daily targets. Send only the ones that change.", {
     calories: number("kcal"), protein: number("g"), carbs: number("g"), fat: number("g"), fiber: number("g"), steps: number("steps a day"), day_type: oneOf(["both", "train", "rest"], "Which days the macros are for. Default both."),
   }, []),
-  planTool("move_run", "Move ONE planned run to another date, this time only. For every week, use edit_split.", { from: str(DATE), to: str(DATE) }, ["from", "to"]),
+  planTool("move_run", "Move ONE planned run to another date, this time only. A run already on that date trades places with it. For every week, use edit_split.", { from: str(DATE), to: str(DATE) }, ["from", "to"]),
   planTool("skip_run", "Drop ONE planned run.", { date: str(DATE) }, ["date"]),
   planTool("edit_run", "Change ONE run's type, miles or note, or add a run on a date that has none (miles needed).", { date: str(DATE), type: oneOf(RUN_TYPES), miles: number(), note: str() }, ["date"]),
   planTool("edit_plan", "Change SEVERAL runs by date in one go. For a single run use move_run, skip_run or edit_run.", {

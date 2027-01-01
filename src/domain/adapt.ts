@@ -7,18 +7,18 @@
  * that fingerprint in doc.resolved, so the same trigger never asks twice on any device. */
 import type { Activity, Change, Doc, Health, PlannedRun, StoredSuggestion, Strava } from "../data/types";
 import type { Store } from "../data/store";
-import { addDays, dowOf, gapDays, iso, mondayOf, niceDate } from "./dates";
+import { addDays, clockTime, dayKey, dowOf, gapDays, mondayOf, niceDate } from "./dates";
 import { planChanges, type Line } from "./changes";
 import { musclesFor } from "./muscles";
-import { actType, curZones, goalRace, healthWallTime, isRunAct, planDone, planFor, planLabel, runsOn, wallTime, type Zones } from "./run";
-import { isLiftKind, kindInfo, lastSets, plannedKind, progressionCue, progressionStep, sessionFor, splitDay } from "./training";
+import { actType, curZones, goalRace, HARD, healthWallTime, isRunAct, planDone, planFor, planLabel, readiness, runsOn, wallTime, wasMoved, type Zones } from "./run";
+import { DOW_NAMES, isLiftKind, kindInfo, lastSets, liftEdit, plannedKind, progressionCue, progressionStep, sessionFor, splitDay, WEEK_ORDER } from "./training";
 
 export interface Suggestion { id: string; src: "plan" | "coach"; title: string; reason: string; changes: Change[]; lines: Line[] }
 interface Draft { id: string; title: string; reason: string; changes: Change[] }
 
 /* ---------- the numbers the rules use ---------- */
 export const SPORT_GAP_H = 36; // a hard run or heavy legs this soon after a field sport is too soon
-export const LEGS_GAP_H = 30; // a quality run this soon after heavy legs is too soon
+export const LEGS_GAP_H = 30; // a quality or long run this soon after heavy legs is too soon
 export const WEEK_CAP = 1.1; // a week grows at most 10% over the recent base (or 2 miles, whichever is more)
 const WEEK_ROOM = 2;
 const RUN_HOUR = 7; // planned sessions are assumed to start at 7 am
@@ -28,6 +28,10 @@ const TAPER_DAYS = 21; // no adding work this close to the goal race
 const round05 = (x: number) => Math.round(x * 2) / 2;
 const isHard = (p: PlannedRun | null) => !!p && (p.type === "tempo" || p.type === "interval" || p.type === "long" || p.type === "race");
 const isQuality = (p: PlannedRun | null) => !!p && (p.type === "tempo" || p.type === "interval");
+/* the runs that need fresh legs: workouts and the long run */
+const needsLegs = (p: PlannedRun | null) => isQuality(p) || p?.type === "long";
+/* this close to the goal race nothing is added on day k, however it was missed */
+const inTaper = (db: Doc, today: string, k: string) => { const goal = goalRace(db, today); return !!goal && k <= goal.d && gapDays(k, goal.d) <= TAPER_DAYS; };
 const short = (k: string) => niceDate(k, { weekday: "short", month: "short", day: "numeric" });
 /* hours from a wall-clock time to a planned session on day k */
 const hoursUntil = (from: number, k: string) => (wallTime(k + "T" + String(RUN_HOUR).padStart(2, "0") + ":00") - from) / 3600000;
@@ -108,19 +112,18 @@ function slotFor(w: World, from: string, latest = addDays(mondayOf(from), 6)): s
   return days.sort((a, b) => cost(a) - cost(b) || (a < b ? -1 : 1))[0] ?? null;
 }
 const copyOf = (p: PlannedRun) => ({ type: p.type, mi: p.mi, note: p.note, steps: p.steps?.length ? p.steps.map((s) => ({ ...s })) : null });
-/* Takes the hard run off its day: moved to a day that suits it (trading places with an easy run there), else
- * run easy. Either way the week's miles don't grow. */
-function ease(w: World, p: PlannedRun): { changes: Change[]; to: string | null } {
-  const to = slotFor(w, p.d), there = to ? planFor(w.db, to) : null;
-  if (!to) return { to: null, changes: [{ op: "run", date: p.d, edit: { type: "easy", mi: Math.min(p.mi, 4), note: "eased back", steps: null } }] };
-  if (!there) return { to, changes: [{ op: "run", date: p.d, moveTo: to }] };
-  return { to, changes: [{ op: "run", date: p.d, edit: copyOf(there) }, { op: "run", date: to, edit: copyOf(p) }] };
+/* Takes the hard run off its day: moved to a day that suits it (trading places with an easy run there). With no such
+ * day a workout is run easy and a long run is shortened: it stays the week's long run. The week's miles never grow. */
+function ease(w: World, p: PlannedRun): { changes: Change[]; text: string } {
+  const to = slotFor(w, p.d), there = to ? planFor(w.db, to) : null, shorter = Math.max(4, round05(p.mi * 0.7));
+  if (to) return { text: "moves to " + short(to), changes: there ? [{ op: "run", date: p.d, edit: copyOf(there) }, { op: "run", date: to, edit: copyOf(p) }] : [{ op: "run", date: p.d, moveTo: to }] };
+  if (p.type === "long" && shorter < p.mi) return { text: "comes down to " + shorter + " miles", changes: [{ op: "run", date: p.d, edit: { mi: shorter, note: "shortened, keep it easy", steps: null } }] };
+  return { text: "becomes an easy run", changes: [{ op: "run", date: p.d, edit: { type: "easy", mi: Math.min(p.mi, 4), note: "eased back", steps: null } }] };
 }
-const easedText = (to: string | null) => (to ? "moves to " + short(to) : "becomes an easy run");
 /* lighter legs on day k: one set less of each exercise. Nothing when the session has started. */
 function lighterLift(w: World, k: string): Change[] {
   const s = sessionFor(w.db, k);
-  return s.draft && s.exercises.length && !w.db.log[k]?.kind && !w.db.liftPlan[k]?.drop ? [{ op: "lift", date: k, drop: 1 }] : [];
+  return s.draft && s.exercises.length && !w.db.log[k]?.kind && !liftEdit(w.db, k)?.drop ? [{ op: "lift", date: k, drop: 1 }] : [];
 }
 /* Takes `cut` miles out of the runs on these days, longest first, keeping every run at 3 miles or more. */
 function trim(runs: PlannedRun[], cut: number): Change[] {
@@ -135,7 +138,34 @@ function trim(runs: PlannedRun[], cut: number): Change[] {
 }
 
 /* ---------- the rules ---------- */
-/* A field sport, then a quality run or heavy legs within a day and a half. */
+/* Recovery is red this morning and today's run is a hard one. Asked once; a rebuilt plan may ask again. */
+function redRecovery(w: World): Draft | null {
+  const p = ahead(w, w.today);
+  if (!p || !HARD[p.type] || !w.strava.fetchedAt || w.db.readyApplied?.[w.today]) return null;
+  const r = readiness(w.health, w.strava, w.today);
+  if (r.level !== "red") return null;
+  const mi = Math.min(p.mi, 3), why = r.reasons.filter((x) => !x.includes("✓")).slice(0, 2).join("; "), built = w.db.runProfile?.builtAt;
+  return {
+    id: "recovery:" + w.today + (built ? ":" + built.toString(36) : ""), title: "Recovery is red today",
+    reason: (why ? why + ". " : "") + planLabel(p) + " would cost more than it builds today, so it becomes an easy " + mi + ".",
+    changes: [{ op: "run", date: p.d, edit: { type: "easy", mi, note: "eased back: recovery is red", steps: null } }],
+  };
+}
+/* Two devices each set a quality day while apart, and the merge kept both. A second quality day he chose himself knows
+ * about the first (SplitEntry.quality), so that one is never questioned. */
+function twoQualityDays(w: World): Draft | null {
+  const info = (d: number) => w.db.split[d].quality, when = (d: number) => info(d)?.ts || 0;
+  const strangers = (a: number, b: number) => a !== b && !info(a)?.with.includes(b) && !info(b)?.with.includes(a);
+  const days = WEEK_ORDER.filter((d) => w.db.split[d].run === "quality"), both = days.filter((a) => days.some((b) => strangers(a, b)));
+  if (both.length < 2 || !both.some(info)) return null;
+  const keep = both.reduce((a, b) => (when(b) > when(a) ? b : a)), drop = both.filter((d) => strangers(d, keep)), list = (x: number[]) => x.map((d) => DOW_NAMES[d]).join(" and ");
+  return {
+    id: "quality:" + both.map((d) => d + "@" + when(d).toString(36)).join("-"), title: "Two quality days a week",
+    reason: "Your devices each set a quality day while they were out of sync, so the week now has " + list(both) + ". " + DOW_NAMES[keep] + " was set last, so " + list(drop) + " goes back to no run. Dismiss this to keep both.",
+    changes: drop.map((dow) => ({ op: "split", dow, run: "none" })),
+  };
+}
+/* A field sport, then a workout, a long run or heavy legs within a day and a half. */
 function afterSport(w: World): Draft | null {
   for (const d of [w.today, addDays(w.today, -1)]) {
     const ends = sportEnds(w, d);
@@ -144,7 +174,7 @@ function afterSport(w: World): Draft | null {
     const changes: Change[] = [], why: string[] = [];
     for (const k of soon) {
       const p = ahead(w, k);
-      if (isQuality(p)) { const e = ease(w, p!); changes.push(...e.changes); why.push(planLabel(p!) + " " + easedText(e.to)); }
+      if (p && needsLegs(p)) { const e = ease(w, p); changes.push(...e.changes); why.push(planLabel(p) + " " + e.text); }
       if (legSetsPlanned(w.db, k) >= HEAVY_SETS && !legSetsDone(w.db, k)) {
         const lift = lighterLift(w, k);
         if (lift.length) { changes.push(...lift); why.push(kindInfo(w.db, plannedKind(w.db, k)!).name + " drops a set per exercise"); }
@@ -154,18 +184,18 @@ function afterSport(w: World): Draft | null {
   }
   return null;
 }
-/* Heavy legs logged, then a quality run within about a day. */
+/* Heavy legs logged, then a workout or a long run within about a day. */
 function afterLegs(w: World): Draft | null {
   for (const d of [w.today, addDays(w.today, -1)]) {
     if (legSetsDone(w.db, d) < HEAVY_SETS) continue;
-    const at = new Date(Math.max(0, ...w.db.lifts.filter((x) => x.d === d && legLift(x.lift)).map((x) => x.ts || 0)));
+    const at = Math.max(0, ...w.db.lifts.filter((x) => x.d === d && legLift(x.lift)).map((x) => x.ts || 0));
     // when the last leg set went in, or the evening when it was logged on another day
-    const end = wallTime(d + "T" + (iso(at) === d ? String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0") : "18:00"));
+    const end = wallTime(d + "T" + (dayKey(at) === d ? clockTime(at) : "18:00"));
     for (const k of nextDays(w, 2)) {
       const p = ahead(w, k);
-      if (k <= d || !isQuality(p) || hoursUntil(end, k) >= LEGS_GAP_H) continue;
-      const e = ease(w, p!);
-      return { id: "legs:" + d + ":" + k, title: "Keep legs and speed apart", reason: "You logged " + legSetsDone(w.db, d) + " heavy leg sets on " + short(d) + ". " + planLabel(p!) + " on " + short(k) + " is too soon after, so it " + easedText(e.to) + ".", changes: e.changes };
+      if (k <= d || !p || !needsLegs(p) || hoursUntil(end, k) >= LEGS_GAP_H) continue;
+      const e = ease(w, p);
+      return { id: "legs:" + d + ":" + k, title: p.type === "long" ? "Keep legs and the long run apart" : "Keep legs and speed apart", reason: "You logged " + legSetsDone(w.db, d) + " heavy leg sets on " + short(d) + ". " + planLabel(p) + " on " + short(k) + " is too soon after, so it " + e.text + ".", changes: e.changes };
     }
   }
   return null;
@@ -189,13 +219,12 @@ function fromFeel(w: World, easing: boolean): Draft | null {
     return changes.length ? { id: "feel:" + w.today + ":back", title: "Back off a little", reason: "You checked in as " + words + ". An easier day now costs nothing and keeps the week on track.", changes } : null;
   }
   if (f.mood !== "great" || easing) return null;
-  const goal = goalRace(w.db, w.today);
-  if (goal && gapDays(w.today, goal.d) <= TAPER_DAYS) return null;
+  if (inTaper(w.db, w.today, w.today)) return null;
   const changes: Change[] = [];
   const p = nextDays(w, 3).map((k) => ahead(w, k)).find((x) => x && !isQuality(x) && !x.steps?.length);
   const add = p ? Math.min(p.type === "long" ? 1 : 0.5, Math.floor(room(w, p.d) * 2) / 2) : 0;
   if (p && add >= 0.5) changes.push({ op: "run", date: p.d, edit: { mi: p.mi + add } });
-  const k = nextDays(w, 2).find((d) => { const s = sessionFor(w.db, d); return s.draft && s.exercises.length > 0 && !w.db.log[d]?.kind && !w.db.liftPlan[d]; });
+  const k = nextDays(w, 2).find((d) => { const s = sessionFor(w.db, d); return s.draft && s.exercises.length > 0 && !w.db.log[d]?.kind && !liftEdit(w.db, d); });
   if (k) {
     const wt: Record<string, number> = {};
     for (const x of sessionFor(w.db, k).exercises) {
@@ -207,28 +236,39 @@ function fromFeel(w: World, easing: boolean): Draft | null {
   }
   return changes.length ? { id: "feel:" + w.today + ":up", title: "Room to push", reason: "You feel great today, and your recent work supports a small step up. Weekly miles stay inside the 10% limit.", changes } : null;
 }
-/* Two hard runs on back-to-back days after he (or the coach) moved one. The split's own layout is his call. */
+/* Two hard runs on back-to-back days after he (or the coach) moved one, or made one harder. The split's own layout is
+ * his call, and trimming miles off a run that was already there doesn't make it a new one. */
 function stacked(w: World): Draft | null {
   for (const k of nextDays(w, 8)) {
     const a = planFor(w.db, k), b = planFor(w.db, addDays(k, 1));
-    if (!isHard(a) || !isHard(b) || !(a!.edited || b!.edited) || (k === w.today && finished(w, a!))) continue;
+    if (!isHard(a) || !isHard(b) || !(wasMoved(w.db, a!.d) || wasMoved(w.db, b!.d)) || (k === w.today && finished(w, a!))) continue;
     const p = isQuality(b) ? b! : isQuality(a) ? a! : a!.type !== "race" ? a! : b!;
     if (p.type === "race") continue;
     const e = ease(w, p);
-    return { id: "stack:" + a!.d + ":" + b!.d, title: "Two hard days in a row", reason: planLabel(a!) + " on " + short(a!.d) + " and " + planLabel(b!) + " on " + short(b!.d) + " are back to back. " + planLabel(p) + " " + easedText(e.to) + " so you recover between them.", changes: e.changes };
+    return { id: "stack:" + a!.d + ":" + b!.d, title: "Two hard days in a row", reason: planLabel(a!) + " on " + short(a!.d) + " and " + planLabel(b!) + " on " + short(b!.d) + " are back to back. " + planLabel(p) + " " + e.text + " so you recover between them.", changes: e.changes };
   }
   return null;
 }
 /* the cards of one kind he has accepted or dismissed */
 const answered = (db: Doc, prefix: string) => Object.entries(db.resolved).filter(([id, r]) => id.startsWith(prefix) && r.status !== "open");
+/* Did he accept a makeup for this missed run? Then it is settled: a hard run was put on a later day, which counts as
+ * done or missed by itself, or its miles went onto easy runs, one of which he ran. */
+function madeUp(w: World, p: PlannedRun): boolean {
+  if (w.db.resolved["missed:" + p.d]?.status !== "accepted") return false;
+  return [1, 2, 3, 4, 5, 6, 7].some((i) => {
+    const q = planFor(w.db, addDays(p.d, i));
+    return !!q?.edited && ((isHard(q) && q.type === p.type) || (q.type === "easy" && q.d <= w.today && finished(w, q)));
+  });
+}
 /* Planned runs of the last few days with no run to match, near their day either. */
 function missedRuns(w: World): PlannedRun[] {
   const out: PlannedRun[] = [], used = new Set<string>();
   for (let n = 9; n >= 1; n--) {
-    const k = addDays(w.today, -n), o = w.db.runPlan[k];
-    const skipped = !!o && o.removed === true && !!o.skipped;
-    const p = planFor(w.db, k) ?? (skipped ? w.db.genPlan?.find((x) => x.d === k) ?? null : null);
-    if (!p || p.type === "race" || p.type === "shake" || (!skipped && !sees(w.strava)) || finished(w, p)) continue;
+    const k = addDays(w.today, -n), o = w.db.runPlan[k], skipped = o?.removed && o.skipped ? o : null;
+    // what he skipped is on the record itself (an older one doesn't say, so the generated plan does)
+    const was = skipped?.type && skipped.mi ? { d: k, type: skipped.type, mi: +skipped.mi, note: skipped.note || "", steps: skipped.steps } : null;
+    const p = planFor(w.db, k) ?? was ?? (skipped ? w.db.genPlan?.find((x) => x.d === k) ?? null : null);
+    if (!p || p.type === "race" || p.type === "shake" || (!skipped && !sees(w.strava)) || finished(w, p) || madeUp(w, p)) continue;
     // run a day or two off its date still counts, once
     const moved = [1, -1, 2, -2].map((i) => addDays(k, i)).find((d) => d <= w.today && !used.has(d) && !planFor(w.db, d) && ran(w, d) >= p.mi * 0.7);
     if (moved) { used.add(moved); continue; }
@@ -249,7 +289,7 @@ function afterMissed(w: World): Draft | null {
   const id = "missed:" + last.d, label = planLabel(last) + " on " + short(last.d);
   if (isHard(last)) {
     const to = slotFor(w, last.d, last.type === "long" ? addDays(last.d, 3) : undefined);
-    if (to && sameWeekLoadOk(w, to, last)) {
+    if (to && !inTaper(w.db, w.today, to) && sameWeekLoadOk(w, to, last)) {
       const mi = last.type === "long" ? Math.max(4, round05(last.mi * 0.85)) : last.mi, had = planFor(w.db, to);
       return {
         id, title: "Missed " + (last.type === "long" ? "long run" : "workout"), reason: label + " didn't happen. " + short(to) + " still has room for it, with easy days on both sides" + (had ? ", in place of " + planLabel(had) : "") + ".",
@@ -257,8 +297,8 @@ function afterMissed(w: World): Draft | null {
       };
     }
   }
-  // no day takes the whole run: spread a little of it over the next easy runs, inside the cap
-  const easy = coming.filter((p) => p.type === "easy" && !p.steps?.length).slice(0, 2);
+  // no day takes the whole run: spread a little of it over the next easy runs, inside the cap and before the taper
+  const easy = coming.filter((p) => p.type === "easy" && !p.steps?.length && !inTaper(w.db, w.today, p.d)).slice(0, 2);
   const changes: Change[] = [], added = new Map<string, number>(); // by week: both runs may share one cap
   let left = Math.min(2, last.mi / 2);
   for (const p of easy) {
@@ -301,7 +341,7 @@ function fromEffort(w: World, easing: boolean): Draft | null {
   const seen = w.strava.acts.filter(isRunAct), maxHr = Math.max(0, ...seen.map((a) => a.maxHr || 0)) || null;
   const scores: number[] = [];
   // runs from before his last answer have been asked about; only new ones count
-  const since = Math.max(0, ...answered(w.db, "effort:").map(([, r]) => r.ts)), from = since ? iso(new Date(since)) : "";
+  const since = Math.max(0, ...answered(w.db, "effort:").map(([, r]) => r.ts)), from = since ? dayKey(since) : "";
   for (let n = 10; n >= 0; n--) {
     const d = addDays(w.today, -n);
     if (d <= from) continue;
@@ -314,8 +354,7 @@ function fromEffort(w: World, easing: boolean): Draft | null {
     const changes: Change[] = [{ op: "pace", s: 10 }, ...trim(coming, coming.reduce((a, p) => a + p.mi, 0) * 0.1)];
     return { id: "effort:" + week + ":back", title: "Ease the paces", reason: hard + " of your last " + scores.length + " planned runs were slower or harder on your heart than they should be. Training paces slow by 10 seconds a mile and the next 7 days come down about 10%.", changes };
   }
-  const goal = goalRace(w.db, w.today);
-  if (good < 3 || hard || easing || (goal && gapDays(w.today, goal.d) <= TAPER_DAYS)) return null;
+  if (good < 3 || hard || easing || inTaper(w.db, w.today, w.today)) return null;
   const changes: Change[] = [{ op: "pace", s: -5 }];
   const p = coming.find((x) => x.type === "easy" && !x.steps?.length);
   if (p && room(w, p.d) >= 0.5) changes.push({ op: "run", date: p.d, edit: { mi: p.mi + 0.5 } });
@@ -327,9 +366,16 @@ function tooMuch(w: World): Draft | null {
   const k = addDays(w.today, 1), monday = mondayOf(k), days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   if (days.some((d) => planFor(w.db, d)?.type === "race")) return null;
   const total = weekTotal(w, k), cap = weekCap(w.base);
-  if (total <= Math.max(w.base * 1.2, w.base + 4)) return null;
-  const changes = trim(days.map((d) => ahead(w, d)).filter((p): p is PlannedRun => !!p), total - cap);
-  return changes.length ? { id: "load:" + monday, title: "A big jump in miles", reason: "The week of " + short(monday) + " comes to " + round05(total) + " miles. Your biggest recent week was " + round05(w.base) + ". Growing about 10% a week is the safer limit, so the runs come down toward " + round05(cap) + ".", changes } : null;
+  if (total <= cap + 0.01) return null;
+  const runs = days.map((d) => ahead(w, d)).filter((p): p is PlannedRun => !!p);
+  const changes = trim(runs, Math.ceil((total - cap - 0.01) * 2) / 2);
+  const cut = changes.reduce((a, c) => a + (c.op === "run" ? runs.find((p) => p.d === c.date)!.mi - c.edit!.mi! : 0), 0), left = total - cut, one = (x: number) => Math.round(x * 10) / 10;
+  const limit = "Growing about 10% a week is the safer limit, " + one(cap) + " miles";
+  return changes.length ? {
+    id: "load:" + monday, title: "A big jump in miles",
+    reason: "The week of " + short(monday) + " comes to " + one(total) + " miles. Your biggest recent week was " + one(w.base) + ". " + (left <= cap + 0.01 ? limit + ", so the runs come down to fit it."
+      : limit + ". Trimming only gets this week down to " + one(left) + ", because workouts stay whole and no run drops below 3 miles or 60%. Skip a run to get under it."), changes,
+  } : null;
 }
 
 const touched = (d: Draft) => d.changes.flatMap((c) => (c.op === "run" ? [c.date, c.moveTo || ""] : c.op === "lift" ? [c.date + "L"] : c.op === "pace" ? ["pace"] : [])).filter(Boolean);
@@ -344,10 +390,15 @@ function engine(w: World): Draft[] {
     touched(d).forEach((x) => days.add(x));
     out.push(d);
   };
-  const sport = afterSport(w), legs = afterLegs(w), stack = stacked(w), missed = afterMissed(w), load = tooMuch(w);
-  const feel = fromFeel(w, !!(sport || legs || missed || load));
-  [sport, legs, feel, stack, missed, fromEffort(w, !!(sport || legs || missed || load || feel)), load].forEach(take);
+  const rule = (f: (w: World) => Draft | null) => readable(() => f(w), null);
+  const red = rule(redRecovery), sport = rule(afterSport), legs = rule(afterLegs), stack = rule(stacked), missed = rule(afterMissed), load = rule(tooMuch);
+  const easing = !!(red || sport || legs || missed || load), feel = rule((x) => fromFeel(x, easing));
+  [red, rule(twoQualityDays), sport, legs, feel, stack, missed, rule((x) => fromEffort(x, easing || !!feel)), load].forEach(take);
   return out;
+}
+/* One record that can't be read must cost its own card, never the screen the cards are on. */
+function readable<T>(f: () => T, fallback: T): T {
+  try { return f(); } catch (e) { console.error("suggestion skipped", e); return fallback; }
 }
 
 /* ---------- what the cards show ---------- */
@@ -365,7 +416,7 @@ export function suggestionsFor(store: Store, today: string): Suggestion[] {
     // an old copy of the document must never be judged: wait for the first sync when there is one to wait for
     ...(store.connected() && !store.synced ? [] : engine({ db, strava, health, today, zones: curZones(db, strava, today), base: baseMiles(strava, today) })).map((d) => ({ ...d, src: "plan" as const })),
   ];
-  const out = drafts.flatMap((d) => { const p = planChanges(db, strava, today, d.changes); return p.ok ? [{ ...d, lines: p.lines }] : []; });
+  const out = drafts.flatMap((d) => readable(() => { const p = planChanges(db, strava, today, d.changes); return p.ok ? [{ ...d, lines: p.lines }] : []; }, []));
   memo = { rev: store.rev, today, store, out };
   return out;
 }

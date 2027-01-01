@@ -1,6 +1,7 @@
 import { Sync } from "./sync";
 import { todayKey } from "../domain/dates";
 import { migrateRunPlanToSplit } from "../domain/run";
+import { APP_VERSION } from "../version";
 import type { Doc, Health, Strava } from "./types";
 
 export const KEY = "platform.v2";
@@ -12,6 +13,8 @@ export interface Config { url?: string; tok?: string }
 export type SyncStatus = "" | "sync" | "ok" | "off" | "auth";
 export type ApiError = "offline" | "auth" | "server" | "timeout" | "network";
 export const REV_HEADER = "X-State-Rev";
+/* which build is saving: the Worker refuses one too old to understand the stored split and programs (426) */
+export const APP_HEADER = "X-App-Version";
 export const API_TIMEOUT_MS = 60000; // a hung /ai/* call must never leave the coach "thinking" forever
 export const SYNC_TIMEOUT_MS = 20000;
 export const RETRY_BASE_MS = 2000;
@@ -60,6 +63,7 @@ export function createStore(env: StoreEnv) {
   let boot: Doc = clone(db);
   let cfg: Config = parse(storage.getItem(CFGKEY)) || {};
   let synced = false;
+  let acked = -1; // the edit time (meta.updated) of the newest copy the cloud has confirmed holding
   let status: SyncStatus = "";
   let health: Health = {};
   let strava: Strava = { acts: [], fetchedAt: 0, connected: null, athlete: null };
@@ -103,7 +107,7 @@ export function createStore(env: StoreEnv) {
       setStorageError(null);
     } catch (e) {
       env.onError?.(e);
-      setStorageError("This device's storage is full, so new logs may not survive a reload." + (connected() ? " They are still synced to the cloud." : " Export a backup now."));
+      setStorageError("This device's storage is full, so new logs may not survive a reload." + (connected() ? " They are kept only once cloud sync has run." : " Export a backup now."));
     }
   }
   function setBase(url: string, doc: Doc) {
@@ -168,7 +172,7 @@ export function createStore(env: StoreEnv) {
     const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timeout = abort && env.setTimeout(() => abort.abort(), SYNC_TIMEOUT_MS); // a hung request must not block later syncs
     const signal = abort?.signal;
-    const failed = (res: Response) =>
+    const failed = (res: Response) => res.status === 426 ? new SyncFailure("server", "this app is out of date, reload it to update") :
       new SyncFailure(res.status === 401 || res.status === 403 ? "auth" : "server", res.status === 401 || res.status === 403 ? "token rejected" : "server error " + res.status);
     const pull = async () => {
       const res = await env.fetch(url + "/state", { headers, cache: "no-store", signal });
@@ -183,13 +187,14 @@ export function createStore(env: StoreEnv) {
       for (let attempt = 0; ; attempt++) {
         if (!current()) return; // the new settings run their own sync
         const out = Sync.reconcile(base && base.url === url ? base.doc : null, db, remote, boot);
+        const merged = out.doc.meta.updated; // adopt may refit the plan on top, which the cloud doesn't have yet
         adopt(out.doc);
         synced = true;
-        if (!out.push) { setBase(url, Sync.normalize(remote)); break; }
+        if (!out.push) { acked = merged; setBase(url, Sync.normalize(remote)); break; }
         const body = JSON.stringify(out.doc);
         const put = await env.fetch(url + "/state", {
           method: "PUT", body, signal,
-          headers: { ...headers, "Content-Type": "application/json", ...(cloudRev != null ? { [REV_HEADER]: cloudRev } : {}) },
+          headers: { ...headers, "Content-Type": "application/json", [APP_HEADER]: String(APP_VERSION), ...(cloudRev != null ? { [REV_HEADER]: cloudRev } : {}) },
         });
         if (put.status === 409 && attempt < MAX_CONFLICT_RETRIES) {
           // another device saved since this read: merge with what it saved, then try again.
@@ -202,7 +207,9 @@ export function createStore(env: StoreEnv) {
           continue;
         }
         if (!put.ok) throw failed(put);
-        setBase(url, JSON.parse(body));
+        const stored: Doc = JSON.parse(body);
+        if (current()) acked = stored.meta.updated;
+        setBase(url, stored);
         break;
       }
       if (!current()) return;
@@ -248,6 +255,9 @@ export function createStore(env: StoreEnv) {
     get syncError() { return syncError; },
     /* set while this device cannot save locally (storage full or blocked) */
     get storageError() { return storageError; },
+    /* True when the newest edit is kept somewhere it will still be after a reload: on this device, or in a cloud
+     * copy the backend has confirmed. Having sync set up, or a sync on its way, is not enough. */
+    get saved() { return !storageError || (connected() && acked >= db.meta.updated); },
     /* why the last api() call returned null */
     get lastApiError() { return lastApiError; },
     get rev() { return rev; },
@@ -309,6 +319,7 @@ export function createStore(env: StoreEnv) {
     async connect(url: string, tok: string): Promise<"ok" | "token" | "unreachable" | "failed"> {
       const next: Config = { url: url.trim(), tok: tok.trim() };
       cfg = next;
+      acked = -1; // another cloud copy, which has confirmed nothing yet
       try { storage.setItem(CFGKEY, JSON.stringify(cfg)); } catch (e) { env.onError?.(e); }
       clearRetry();
       retries = 0;
@@ -339,6 +350,7 @@ export function createStore(env: StoreEnv) {
       boot = Sync.normalize({});
       base = null;
       synced = false;
+      acked = -1;
       try { storage.removeItem(BASEKEY); } catch { /* ignore */ }
       localSave();
       emit();

@@ -1,4 +1,4 @@
-import type { DayKind, DayLog, Doc, Exercise, Lift, PriorityMuscle, ProgramItem } from "../data/types";
+import type { DayKind, DayLog, Doc, Exercise, Lift, LiftPlanEdit, PriorityMuscle, ProgramItem } from "../data/types";
 import type { Store } from "../data/store";
 import { Sync } from "../data/sync";
 import { dowOf, weekOf } from "./dates";
@@ -37,9 +37,14 @@ export function chosenKind(db: Doc, k: string): DayKind | null {
   if (e.done || e.finished) return legacy;
   return null;
 }
+/* a date's accepted lift adjustment; one that was taken back is none at all */
+export function liftEdit(db: Doc, k: string): LiftPlanEdit {
+  const e = db.liftPlan[k];
+  return e && !e.cleared ? e : null;
+}
 /* what the plan has for the day before he picks anything: an accepted one-day change, else the weekly split */
 export function suggestedKind(db: Doc, k: string): DayKind | null {
-  const moved = db.liftPlan[k]?.kind;
+  const moved = liftEdit(db, k)?.kind;
   return moved && isDayKind(db, moved) ? moved : splitDay(db, dowOf(k)).lift;
 }
 export const plannedKind = (db: Doc, k: string): DayKind | null => chosenKind(db, k) ?? suggestedKind(db, k);
@@ -84,7 +89,7 @@ export function sessionFor(db: Doc, k: string): Session {
 /* The day's program, with that date's accepted adjustment: fewer sets, or a planned weight. The adjustment is
  * for the day the plan had; if he picks another type it doesn't apply. */
 function draftFor(db: Doc, k: string, kind: DayKind): Exercise[] {
-  const adj = kind === suggestedKind(db, k) ? db.liftPlan[k] : null;
+  const adj = kind === suggestedKind(db, k) ? liftEdit(db, k) : null;
   return programItems(db, kind).map((x) => {
     const sets = schemeTarget(x.scheme), target = adj?.drop ? Math.max(1, sets - adj.drop) : sets;
     const ex: Exercise = { name: x.name, scheme: target === sets ? x.scheme : x.scheme.replace(/^\s*\d+/, String(target)), target, done: 0 };
@@ -130,8 +135,9 @@ const isWorking = (x: Lift) => x.reps > 0 && typeof x.wt === "number" && isFinit
  *    scheme's reps when the program changed them since,
  * 4. else the program's starting load (an estimate when marked est), at the scheme's reps,
  * 5. else nothing known: 0 lb at the scheme's reps.
- * Names match through liftKey, so an exercise added mid-session as "Squat" picks up "Back Squat" history. */
-export function prefill(db: Doc, ex: Exercise, k: string, i: number): Prefill {
+ * Names match through liftKey, so an exercise added mid-session as "Squat" picks up "Back Squat" history.
+ * `kind` is the lift day the exercise belongs to: the one planned for k unless the caller asks about another. */
+export function prefill(db: Doc, ex: Exercise, k: string, i: number, kind = plannedKind(db, k)): Prefill {
   const scheme = parseScheme(ex.scheme);
   const today = setsOn(db, ex.name, k).filter(isWorking);
   const prev = today[today.length - 1];
@@ -140,16 +146,29 @@ export function prefill(db: Doc, ex: Exercise, k: string, i: number): Prefill {
   const earlier = last ? last.sets.filter(isWorking) : [];
   const before = earlier[Math.min(Math.max(0, i), earlier.length - 1)];
   const named = (x: ProgramItem) => liftKey(x.name) === liftKey(ex.name);
-  const own = programItems(db, plannedKind(db, k)).find(named); // this day's own numbers before another day's
+  const own = programItems(db, kind).find(named); // this day's own numbers before another day's
   const item = own ?? allItems(db).find(named);
   if (typeof ex.wt === "number") return { wt: ex.wt, reps: scheme.reps, source: "program" };
   if (before) {
-    const at = Math.max(0, ...earlier.map((x) => x.rev || x.ts || 0));
+    const at = Math.max(0, ...earlier.map((x) => x.ts || 0)); // when he lifted it: fixing a typo later (rev) isn't a newer session
     if (own?.wtAt && own.wtAt > at) return { wt: own.wt, reps: scheme.reps, source: "program" };
     return { wt: before.wt, reps: own?.schemeAt && own.schemeAt > at ? scheme.reps : before.reps, source: "last" };
   }
   if (item) return { wt: item.wt, reps: scheme.reps, source: item.est ? "estimate" : "program" };
   return { wt: 0, reps: scheme.reps, source: "none" };
+}
+/* The sets still to do, as the logger will offer them: "3 × 6 @ 275 lb", or "2 × 6 @ 185 lb, 2 × 5 @ 185 lb" when
+ * they differ. The rep range is shown while the logger starts at its low end. */
+export function prefillText(db: Doc, ex: Exercise, k: string, kind = plannedKind(db, k)): string {
+  const scheme = parseScheme(ex.scheme), load = (wt: number) => (wt ? " @ " + wt + " lb" : "");
+  const first = Math.min(ex.done || 0, Math.max(0, ex.target - 1)), groups: { n: number; wt: number; reps: number }[] = [];
+  for (let i = first; i < Math.max(ex.target, first + 1); i++) {
+    const { wt, reps } = prefill(db, ex, k, i, kind), last = groups[groups.length - 1];
+    if (last && last.wt === wt && last.reps === reps) last.n++; else groups.push({ n: 1, wt, reps });
+  }
+  const unit = scheme.timed ? "s" : "", [g] = groups;
+  if (groups.length > 1) return groups.map((x) => x.n + " × " + x.reps + unit + load(x.wt)).join(", ");
+  return (!ex.scheme ? ex.target + " sets" : g.reps === scheme.reps ? ex.scheme.replace(/^\s*\d+/, String(ex.target)) : ex.target + " × " + g.reps + unit) + load(g.wt);
 }
 
 export function bestWeight(db: Doc, name: string): number | null {
@@ -182,7 +201,9 @@ export function logSet(store: Store, k: string, name: string, wt: number, reps: 
   if (!ex) return { pr: false };
   seen.set(tap, now);
   const best = bestWeight(store.db, ex.name);
-  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts: store.stamp(), id: newSetId() });
+  const ts = store.stamp();
+  store.db.lifts.push({ lift: ex.name, wt, reps, d: k, ts, id: newSetId() });
+  ex.rev = ts; // the card is as new as its newest set, so a delete made before this set can't take it away
   if (ex.done >= ex.target) ex.target = ex.done + 1;
   ex.done += 1;
   store.save();
