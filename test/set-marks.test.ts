@@ -328,6 +328,26 @@ describe("sync", () => {
       later(); logLoose(b, TUE, NAME, 75, 8);
       for (const out of [merge(base, a.db, b.db), merge(base, b.db, a.db)]) expect(card(out).done).toBe(3);
     });
+    /* the card starts with 3 checked off and `behind` sets behind them; each device logs a Strength log set and edits it
+     * before they sync. The count is what one device doing both would show. */
+    const edits = [
+      ["RPE", 0, { rpe: 8 }, 0, [3, 3]], ["weight", 5, {}, 0, [3, 3]],
+      ["warm-up mark", 0, { warm: true }, 2, [1, 2]], ["warm-up mark and weight", -20, { warm: true }, 2, [1, 2]],
+    ] as const;
+    for (const [what, by, mark, warms, want] of edits) for (const [i, behind] of [0, 2].entries()) {
+      test(`a Strength log set added on each and its ${what} edited, with ${behind} sets behind 3 checkmarks`, () => {
+        const ticks = old(3);
+        ticks.db.lifts.length = behind;
+        const { base, a, b } = start(ticks.db), one = localStore(clone(base));
+        const add = (s: Store, wt: number) => {
+          later(); logLoose(s, TUE, NAME, wt, 8);
+          later(); expect(editSet(s, s.db.lifts[s.db.lifts.length - 1], wt + by, 8, mark)).toBe(true);
+        };
+        add(a, 75); add(b, 80); add(one, 75); add(one, 80);
+        expect(card(one.db).done).toBe(want[i]);
+        expectAll(base, a, b, [warms, behind + 2 - warms, want[i]]);
+      });
+    }
   });
   test("a deleted set doesn't come back because an old copy still has it, marked or not", () => {
     const s = fresh();

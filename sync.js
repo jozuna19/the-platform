@@ -556,6 +556,21 @@ function setsOfCard(sets,cards,name){
     return !!card&&exerciseKey(card)===name;
   });
 }
+/* Editing the weight or reps of a set without an id changes its key, but not the time it was logged, so that time tells
+ * whether another copy knows the set. null when it has none. */
+function setOrigin(d,lift,ts){ return num(ts)?json([d,lift.toLowerCase(),num(ts)]):null; }
+/* the sets without an id a document has, or had before an edit or a delete (their tombstones) */
+function setOrigins(d){
+  var out=Object.create(null), add=function(o){ if(o) out[o]=true; };
+  d.lifts.forEach(function(x){ if(!hasId(x)) add(setOrigin(x.d,x.lift,x.ts)); });
+  Object.keys(d.meta.deleted).forEach(function(t){
+    if(t.slice(0,7)!=="lifts|[") return;
+    var k;
+    try{ k=JSON.parse(t.slice(6,t.lastIndexOf("#"))); }catch(e){ return; }
+    if(str(k[0])&&str(k[1])) add(setOrigin(k[0],k[1],k[4]));
+  });
+  return out;
+}
 /* Deleting an exercise's last set deletes its card too. Another device may have logged a set of it that the delete
  * never knew of: that set survives the merge, so its card has to as well, or the set would be in the log and
  * nowhere on its day. The card comes back from the copy that still has it (the later one, if both do), else it is
@@ -588,40 +603,47 @@ function keepCards(doc,mine,theirs,ctx){
  * a plain number it drifts from the sets: two devices that each delete (or log) a set both say "one less".
  * So only the checkmark part merges as a number, and the sets that survived the merge are counted.
  * A set with an id is its card's. One without an id is when a copy shows it was counted there: it is a warm-up marked
- * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set only one
- * copy has, never edited or deleted, is just a new one from the Strength log, which no card counts. */
+ * `counted`, or that copy's card counts all its working sets (the rule loggedSets in training.ts goes by). A set no other
+ * copy knows of, edited since or not, is just a new one from the Strength log, which no card counts. Marking one of those
+ * as a warm-up took a checkmark off, so each of them takes one here, while there are any. */
 function countSets(doc,base,mine,theirs,ctx){
-  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d)}; });
+  var now=setsByDay(doc), sides=[base,mine,theirs].filter(function(d){ return !!d; }).map(function(d){ return {doc:d,sets:setsByDay(d),origins:setOrigins(d)}; });
   Object.keys(doc.log).forEach(function(day){
     var cards=(doc.log[day]||{}).exercises||[];
     cards.forEach(function(x){
-      var name=exerciseKey(x), copies=Object.create(null), counted=Object.create(null);
+      var name=exerciseKey(x), copies=Object.create(null), counted=Object.create(null), fresh=Object.create(null);
       var isCounted=function(e){ return e.x.warm!==true&&(hasId(e.x)||counted[e.k]===true); };
+      var tookOne=function(e){ return e.x.warm===true&&e.x.counted===true&&fresh[e.k]===true; };
       var held=sides.map(function(s){
         var e=own(s.doc.log,day)?s.doc.log[day]:null;
         var y=((e&&e.exercises)||[]).filter(function(z){ return exerciseKey(z)===name; })[0];
         var sets=setsOfCard(s.sets[day],cards,name);
         sets.forEach(function(z){ copies[z.k]=(copies[z.k]||0)+1; });
-        return {from:s.doc,card:!!y,done:y?num(y.done)||0:0,sets:sets};
+        return {from:s.doc,origins:s.origins,card:!!y,done:y?num(y.done)||0:0,sets:sets};
       });
       held.forEach(function(h){
         if(!h.card) return;
         var all=h.sets.filter(function(e){ return e.x.warm!==true; }).length<=h.done;
         h.sets.forEach(function(e){
           if(hasId(e.x)) return;
-          var isNew=copies[e.k]===1&&!num(e.x.rev)&&ctx.deleted["lifts|"+e.k]===undefined;
-          if(e.x.warm===true?e.x.counted===true:all&&!isNew) counted[e.k]=true;
+          var origin=setOrigin(e.x.d,e.x.lift,e.x.ts), isNew=copies[e.k]===1&&(origin
+            ?!held.some(function(o){ return o!==h&&o.origins[origin]===true; })
+            :!num(e.x.rev)&&ctx.deleted["lifts|"+e.k]===undefined); // no time to know it by
+          if(isNew) fresh[e.k]=true;
+          else if(e.x.warm===true?e.x.counted===true:all) counted[e.k]=true;
         });
       });
       var ticks=function(d){
         var h=held.filter(function(z){ return z.from===d; })[0];
-        return h&&h.card?h.done-h.sets.filter(isCounted).length:undefined;
+        return h&&h.card?h.done-h.sets.filter(isCounted).length+h.sets.filter(tookOne).length:undefined;
       };
       var tb=ticks(base), tm=ticks(mine), tt=ticks(theirs), t;
       // below zero: a checkmark he took back while its set stayed. Without a base, 0 isn't "nothing known" next to that
       if(tb===undefined&&tm!==undefined&&tt!==undefined&&Math.min(tm,tt)<0) t=ctx.preferMine?tm:tt;
       else t=merge(tb,tm,tt,"done",ctx)||0;
-      var done=Math.max(0,t+setsOfCard(now[day],cards,name).filter(isCounted).length);
+      var left=setsOfCard(now[day],cards,name);
+      if(t>0) t=Math.max(0,t-left.filter(tookOne).length);
+      var done=Math.max(0,t+left.filter(isCounted).length);
       if(done!==(num(x.done)||0)) x.done=done;
     });
   });
