@@ -216,6 +216,7 @@ describe("does his message order this change now?", () => {
     ["Make Friday a rest day now", "edit_split", NO_FRI], ["Drop Friday's run now", "edit_split", NO_FRI],
     ["Remove shoulders and arms day now", "remove_training_day", { day: "arms" }], ["Remove pull day from my split now", "remove_training_day", { day: "Pull" }],
     ["Add a pump day on Friday now", "add_training_day", PUMP], ["Create a lift day called Pump on Friday now", "add_training_day", PUMP],
+    ["Make Friday a pump day now", "add_training_day", PUMP], ["Set Friday off, do it now", "edit_split", NO_FRI], ["Skip tomorrow's run now", "skip_run", { date: TUE }],
     ["Put shoulders and arms on Friday now", "add_training_day", { name: "Shoulders & Arms", weekday: "Fri" }],
     ["Add a 10K race on February 6 now", "edit_race", { name: "Winter 10K", date: "2027-02-06", dist: "10 K" }],
   ])("\"%s\" covers %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(true); });
@@ -229,6 +230,14 @@ describe("does his message order this change now?", () => {
     ["Add 10 g of protein a day now", "add_training_day", PUMP], ["Make Friday a rest day now", "add_training_day", PUMP], ["Add a lift day on Friday now", "add_training_day", PUMP],
     ["Add push ups on Friday now", "add_training_day", { name: "Push", weekday: "Fri" }], ["Add a pump day on Friday now", "add_training_day", { ...PUMP, weekday: "Sat" }],
     ["Add a pump day on Friday now", "add_training_day", { ...PUMP, run: "long" }],
+    ["Add 10 g of protein a day now", "add_training_day", { ...PUMP, name: "Protein a", weekday: undefined }], ["Make my steps a day higher now", "add_training_day", { ...PUMP, name: "steps a", weekday: undefined }],
+    ["Make Friday a rest day now", "add_training_day", { ...PUMP, name: "Rest" }], ["Make Friday a rest day now", "add_training_day", { ...PUMP, name: "a rest" }], ["Add a curl to my pump day on Friday now", "add_training_day", PUMP],
+    // only for now, when the change would be for good
+    ["Drop pull day this week now", "remove_training_day", { day: "Pull" }], ["Drop pull day tomorrow, do it now", "remove_training_day", { day: "Pull" }], ["Drop bench today, do it now", ...drop("Bench")], ["Drop bench for one week now", ...drop("Bench")],
+    ["Make this Friday a rest day now", "edit_split", NO_FRI], ["Drop next Friday's run now", "edit_split", NO_FRI], ["Set my steps to 12,000 for today now", "set_targets", { steps: 12000 }],
+    // one thing about a day or a race isn't the day or the race
+    ["Remove the run on pull day now", "remove_training_day", { day: "Pull" }], ["Drop the Atlanta marathon plan now", "edit_race", { name: RACE, remove: true }],
+    ["Take two miles off Friday now", "edit_split", NO_FRI], ["Take a mile off Friday's run, just do it", "edit_split", NO_FRI], ["Take a couple miles off Friday, just do it", "edit_split", NO_FRI],
     // not a distance
     ["Add a 5K race on February 6 now", "edit_race", { name: "Winter 5K", date: "2027-02-06", dist: "see my notes" }], ["Add a 10K race on February 6 now", "edit_race", { name: "Winter", date: "2027-02-06", dist: "10K, call 555" }],
   ])("\"%s\" doesn't cover %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(false); });
