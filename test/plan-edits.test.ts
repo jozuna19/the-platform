@@ -207,6 +207,44 @@ describe("does his message order this change now?", () => {
     ["Change Friday's run to 3 miles now", "edit_plan", { changes: [{ date: FRI, mi: 3, note: "x" }] }],
     ["Set my steps to 12000 now", "set_targets", { steps: 12000, calories: 1200, day_type: "rest" }],
   ])("\"%s\" doesn't cover %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(false); });
+  const drop = (exercise: string, day = "Push") => ["edit_program", { day, changes: [{ action: "remove", exercise }] }] as const;
+  const NO_FRI = { changes: [{ weekday: "Fri", run: "none" }] }, PUMP = { name: "Pump", weekday: "Fri", exercises: CURL };
+  test.each<[string, string, any]>([
+    ["Remove bench now", ...drop("Bench")], ["Drop bench from my push day now", ...drop("Bench")], ["Cut squats, do it now", ...drop("Back Squat", "Lower")],
+    ["Skip Friday's run, do it now", "skip_run", { date: FRI }], ["Skip my long run now", "skip_run", { date: SAT }], ["Remove the Jan 8 run now", "skip_run", { date: FRI }],
+    ["Remove the Atlanta race now", "edit_race", { name: RACE, remove: true }], ["Remove the Atlanta Marathon now", "edit_race", { name: RACE, remove: true }],
+    ["Make Friday a rest day now", "edit_split", NO_FRI], ["Drop Friday's run now", "edit_split", NO_FRI],
+    ["Remove shoulders and arms day now", "remove_training_day", { day: "arms" }], ["Remove pull day from my split now", "remove_training_day", { day: "Pull" }],
+    ["Add a pump day on Friday now", "add_training_day", PUMP], ["Create a lift day called Pump on Friday now", "add_training_day", PUMP],
+    ["Put shoulders and arms on Friday now", "add_training_day", { name: "Shoulders & Arms", weekday: "Fri" }],
+    ["Add a 10K race on February 6 now", "edit_race", { name: "Winter 10K", date: "2027-02-06", dist: "10 K" }],
+  ])("\"%s\" covers %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(true); });
+  test.each<[string, string, any]>([
+    // making a thing smaller isn't removing it
+    ["Cut bench to 3 sets now", ...drop("Bench")], ["Drop bench by 10 lb now", ...drop("Bench")], ["Drop a set of bench now", ...drop("Bench")], ["Cut bench, to 3 sets, do it now", ...drop("Bench")],
+    ["Cut Friday's run to 3 miles now", "skip_run", { date: FRI }], ["Cut the long run short now", "skip_run", { date: SAT }], ["Cut my long run in half now", "skip_run", { date: SAT }],
+    ["Cut Friday's run to 3 miles now", "edit_split", NO_FRI], ["Take 2 miles off Friday's run, just do it", "edit_split", NO_FRI],
+    ["Drop the Atlanta goal time now", "edit_race", { name: RACE, remove: true }], ["Cut pull day, 2 sets each, do it now", "remove_training_day", { day: "Pull" }],
+    // a day he never named, and words that only look like one
+    ["Add 10 g of protein a day now", "add_training_day", PUMP], ["Make Friday a rest day now", "add_training_day", PUMP], ["Add a lift day on Friday now", "add_training_day", PUMP],
+    ["Add push ups on Friday now", "add_training_day", { name: "Push", weekday: "Fri" }], ["Add a pump day on Friday now", "add_training_day", { ...PUMP, weekday: "Sat" }],
+    ["Add a pump day on Friday now", "add_training_day", { ...PUMP, run: "long" }],
+    // not a distance
+    ["Add a 5K race on February 6 now", "edit_race", { name: "Winter 5K", date: "2027-02-06", dist: "see my notes" }], ["Add a 10K race on February 6 now", "edit_race", { name: "Winter", date: "2027-02-06", dist: "10K, call 555" }],
+  ])("\"%s\" doesn't cover %s %j", (said, tool, input) => { expect(may(said, tool, input)).toBe(false); });
+  test("the stored exercises of a day he removed are only replaced from a card", () => {
+    const store = fresh();
+    now(store, "remove_training_day", { day: "arms" });
+    expect(may("Add arms back now", "add_training_day", { name: "arms" }, store.db)).toBe(true);
+    expect(may("Add arms back now", "add_training_day", { name: "arms", exercises: CURL }, store.db)).toBe(false);
+  });
+  test("a race distance that can't be read is refused, and one already stored is left alone", () => {
+    const store = fresh(), edit = (change: any): Change[] => [{ op: "race", name: RACE, change }];
+    expect(refusal(store, edit({ dist: "see my notes" }))).toMatch(/A distance has to look like/);
+    for (const dist of ["10K", "5 mi", "Half marathon"]) expect(refusal(store, edit({ dist }))).toBeNull();
+    store.db.races[RACE] = { dist: "26 or 13 mi" } as any;
+    expect(refusal(store, edit({ dist: "26 or 13 mi", where: "Downtown" }))).toBeNull();
+  });
   test("\"by\" goes the way he said, and each thing gets its own number", () => {
     const db = fresh().db, had = targetsFor(db, "train"), rest = targetsFor(db, "rest"), bench = programItems(db, "push").find((x) => x.name === "Bench")!.wt;
     for (const [said, sign] of [["Raise my protein by 10 now", 1], ["Lower my protein by 10 now", -1], ["Add 10 g of protein now", 1], ["Cut 10 g of protein now", -1]] as const) {

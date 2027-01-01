@@ -29,6 +29,8 @@ export function distMi(d?: string) {
   if (!m) return 3.1;
   return m[2].toLowerCase() === "k" ? Math.round(+m[1] * 0.621 * 10) / 10 : +m[1];
 }
+/* is it written as a distance, so distMi doesn't have to guess? */
+export const isDist = (x: unknown) => /^(half( marathon)?|marathon|\d+(\.\d+)?\s*(mi|miles?|k))$/i.test(String(x).trim());
 export const goalLabel = (mi: number) => (mi >= 26 ? "Marathon" : mi >= 13 ? "Half" : mi >= 9.9 && mi <= 10.1 ? "10 mi" : mi >= 6 ? "10K" : "5K");
 export function hms(sec: number) {
   sec = Math.round(sec);

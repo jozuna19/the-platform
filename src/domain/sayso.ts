@@ -12,8 +12,8 @@ import type { Change, ChatMessage, Doc, PlannedRun, ProgramEdit, RunRole, RunTyp
 import { cardFor, toChanges } from "./coachPlan";
 import { addDays, dowOf, gapDays, niceDate } from "./dates";
 import { stepGoal, targetsFor } from "./food";
-import { allItems, DOW_NAMES, findDay, kindInfo, liftDays, plain, programItems, splitDay, WEEK_ORDER } from "./program";
-import { distMi, hms, planFor, racesAll } from "./run";
+import { allItems, DOW_NAMES, kindInfo, liftDays, plain, programItems, splitDay, WEEK_ORDER } from "./program";
+import { distMi, hms, isDist, planFor, racesAll } from "./run";
 import { liftKey } from "./training";
 
 /* ---------- does the message order a change now? ---------- */
@@ -51,7 +51,6 @@ const FULL_DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "frid
 const SHORT_DAYS = ["sun", "mon", "tues?", "wed", "thu(?:rs?)?", "fri", "sat"];
 const RUN = /\b(runs?|running|jog|tempo|intervals?|quality|long|easy|shakeout|miles?|mi|mileage)\b/;
 const GONE = "(?:remove|delete|drop|cut|cancel|ditch|scrap|get rid of|take out)";
-const gone = new RegExp("\\b" + GONE + "\\b");
 const TOPIC = /\b(runs?|running|tempo|intervals?|quality|miles?|mileage|lifts?|lifting|split|steps?|calories|kcal|macros?|targets?|protein|carbs?|fat|fib(?:er|re)|sets|reps|weight|race|marathon|plan|goal|day|rest|today|tomorrow)\b/;
 type Role = Exclude<RunRole, "none">;
 const ROLE_SAID: Record<Role, RegExp> = { quality: /\b(quality|tempo|intervals?|speed|workout|hard)\b/, easy: /\beasy\b/, long: /\blong\b/ };
@@ -98,6 +97,22 @@ function about(s: Said, mine: (p: Said) => boolean, other: (p: Said) => boolean)
   return out.length ? { ...s, t: out.join(" ; ") } : null;
 }
 
+/* a name as a pattern, with or without the plural: "shoulder and arm" is Shoulders & Arms */
+const namePattern = (name: string) => plain(name).split(" ").filter((w) => w && w !== "and").map((w) => w.replace(/s$/, "") + "s?").join("\\W+(?:and\\W+)?");
+const PLAIN_ORDER = new RegExp("\\b(?:" + THAT + "|go ahead|go for it|please|rocky|thanks|ok|okay|yes|hey|just|can you|could you|will you|would you|completely|" + NOW + ")\\b", "g");
+const AROUND = /\b(?:my|the|that|this|from|on|in|for|week|weekly|split|program|plan|days?|runs?|race|workout|today|tonight|tomorrow|next)\b|'s\b/g;
+/* Is the whole thing what he wants gone? Everything said about it has to be the order, the thing's own name and small
+ * words: "cut bench" and "skip Friday's run" are, "cut bench to 3 sets" and "cut the long run short" are not. */
+function removes(its: Said | null, names: string[], verbs = GONE): boolean {
+  const verb = new RegExp("\\b(?:" + verbs + ")\\b"), list = its ? its.t.split(" ; ") : [];
+  const own = new RegExp("\\b(?:" + names.filter(Boolean).sort((a, b) => b.length - a.length).join("|") + ")\\b", "g");
+  return list.some((t) => verb.test(t)) && list.every((t) => {
+    const left = t.replace(PLAIN_ORDER, " "), rest = left.replace(verb, " ").replace(/&/g, " and ").replace(own, " ").replace(AROUND, " ");
+    return !/[a-z0-9%]/.test(rest) && (verb.test(left) || !/[a-z0-9]/.test(left));
+  });
+}
+const dateNames = (d: string) => [d, FULL_DAYS[dowOf(d)] + "s?", SHORT_DAYS[dowOf(d)], ...(["short", "long"] as const).map((m) => niceDate(d, { month: m }).toLowerCase() + " " + +d.slice(8) + "(?:st|nd|rd|th)?")];
+
 /* ---------- the values he gave ---------- */
 const UNIT = "sets?|reps?|lbs?|pounds?|miles?|mi|steps?|kcal|calories|cals?|grams?|g";
 const COUNT = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
@@ -136,7 +151,8 @@ const saidReps = (s: Said | null, reps: string, was: string) => reps === was || 
 /* "4:30" and "4:30:00" are the same goal */
 const clock = (x: unknown) => String(x).trim().replace(/^0(?=\d)/, "").replace(/^(\d+:\d\d):00$/, "$1");
 const saidTime = (s: Said | null, x: unknown) => { const t = s?.t.match(/\d+:\d\d(?::\d\d)?/g) || []; return t.length > 0 && t.every((m) => clock(m) === clock(x)); };
-const saidDist = (s: Said, x: unknown) => /\b(half|marathon)\b|\d\s*(mi|miles?|k)\b/.test(s.t) && distMi(s.t) === distMi(String(x));
+/* only a distance written as one: distMi reads anything else as 3.1 miles */
+const saidDist = (s: Said, x: unknown) => isDist(x) &&/\b(half|marathon)\b|\d\s*(mi|miles?|k)\b/.test(s.t) && distMi(s.t) === distMi(String(x));
 
 /* ---------- is this the change he means? ---------- */
 const roleOf = (p: PlannedRun): Role => (p.type === "long" ? "long" : p.type === "tempo" || p.type === "interval" ? "quality" : "easy");
@@ -153,11 +169,12 @@ function coversRun(s: Said, c: Extract<Change, { op: "run" }>): boolean {
   const days = [c.date, to].filter((d): d is string => !!d).map(dowOf);
   const its = about(s, (p) => mine(p) || (!!to && saidDate(p, to)), (p) => DOW_NAMES.some((_, d) => !days.includes(d) && saidDow(p, d)) || (!mine(p) && rolesIn(p).length > 0 && has(p, /\bruns?\b/)));
   if (!its || !has(s, RUN) || !mine(its)) return false;
-  if (c.skip) return has(its, new RegExp("\\b(?:skip|" + GONE + ")\\b"));
+  if (c.skip) return removes(its, [...dateNames(c.date), ...(was ? [ROLE_SAID[roleOf(was)].source.replace(/\\b/g, "")] : [])], "skip|" + GONE);
   return (!to || saidDate(its, to)) && (e.mi == null || saidAmount(its, e.mi, [was?.mi], MILES))
     && (e.type == null || e.type === was?.type || has(its, TYPE_SAID[e.type] || /$^/))
     && (e.note == null || e.note === (was?.note || "") || saidName(its, e.note)) && e.steps === undefined;
 }
+const dayNames = (s: Said, id: string) => [s.live.programs[id]?.name || id, id, kindInfo(s.live, id).short].map(namePattern);
 function coversSplit(s: Said, changes: Extract<Change, { op: "split" }>[]): boolean {
   const real = changes.map((c) => {
     const now = splitDay(s.db, c.dow), held = now.lift === "rest" ? null : now.lift, lift = c.lift === "rest" ? null : c.lift;
@@ -170,11 +187,14 @@ function coversSplit(s: Said, changes: Extract<Change, { op: "split" }>[]): bool
     if (!named.includes(c)) return (c.run === undefined || (c.run === "none" && runMoved)) && (c.lift === undefined || (c.lift === null && liftMoved));
     // two days he swaps: each gets what the other had
     if (swap) return (c.run === undefined || others[0].role === c.run) && (c.lift === undefined || others[0].held === c.lift);
-    const its = parts(s).filter((p) => saidDow(p, c.dow)).map((p) => p.t).join(" ; "), day = { ...s, t: its }, off = has(day, /\b(off|rest|none|no (?:run|lift|lifting))\b/);
+    const its = parts(s).filter((p) => saidDow(p, c.dow)).map((p) => p.t).join(" ; "), day = { ...s, t: its };
+    // "Friday off", not "take 2 miles off Friday"
+    const off = has(day, /\b(off|rest|none|no (?:run|lift|lifting))\b/) && !/\d|%|\b(percent|half|some|little)\b/.test(its);
+    const drop = (names: string[]) => removes(day, [FULL_DAYS[c.dow] + "s?", SHORT_DAYS[c.dow], ...names]);
     const roles = rolesIn(day).filter((r) => r !== c.role);
-    const runOk = c.run === undefined || (c.run === "none" ? off || (!roles.length && (runMoved || (has(day, gone) && has(day, RUN))))
+    const runOk = c.run === undefined || (c.run === "none" ? off || (!roles.length && (runMoved || (has(day, RUN) && drop(c.role === "none" ? [] : [ROLE_SAID[c.role].source.replace(/\\b/g, "")]))))
       : roles.length ? roles.length === 1 && roles[0] === c.run : has(day, RUN) && (c.run === "easy" || others.some((n) => n.role === c.run && n.run !== undefined)));
-    return runOk && (c.lift === undefined || (c.lift ? saidDay(day, c.lift) : off || liftMoved || (has(day, gone) && saidDay(day, c.held))));
+    return runOk && (c.lift === undefined || (c.lift ? saidDay(day, c.lift) : off || liftMoved || (saidDay(day, c.held) && drop(dayNames(s, c.held!)))));
   });
 }
 /* one exercise changed in a lift day */
@@ -190,7 +210,10 @@ function coversExercise(s: Said, id: string, c: ProgramEdit): boolean {
   const named = (p: Said, n: string) => saidExercise(p, n) && !rest.some((o) => saidExercise(p, o) && within(n, o) && !within(o, n));
   const its = about(s, (p) => mine.some((n) => named(p, n)), (p) => rest.some((o) => saidExercise(p, o) && !mine.some((n) => named(p, n) && within(o, n))));
   if (!its || !mine.every((n) => named(its, n))) return false;
-  if (c.action === "remove") return has(its, gone);
+  if (c.action === "remove") {
+    const words = nameWords(c.exercise).map((w) => w + "(?:e?s)?"), nick = its.t.split(/[^a-z]+/).filter((w) => w.length > 2 && liftKey(w.replace(/s$/, "")) === liftKey(c.exercise));
+    return removes(its, [namePattern(c.exercise), ...words, ...nick, ...GEAR, ...dayNames(s, id)]);
+  }
   const half = (x?: string) => (x || "3 × 10").split("×").map((y) => y.trim()), [sets, reps] = half(c.scheme), [sets0, reps0] = half(was?.scheme);
   return (c.scheme == null || (saidAmount(its, sets, [+sets0], SETS) && saidReps(its, reps, reps0)))
     && (c.wt == null || saidAmount(its, c.wt, c.action === "set" ? [was?.wt] : [], LB)) && !(c.action === "set" && c.muscles);
@@ -227,7 +250,7 @@ function coversRace(s: Said, c: Extract<Change, { op: "race" }>): boolean {
   const words = (n: string) => plain(n).split(" ").filter((w) => w.length > 2 && w !== "race");
   const others = races.filter((r) => r !== was && r.d >= s.today).flatMap((r) => words(r.name)), isIt = (p: Said) => words(c.name).some((w) => !others.includes(w) && word(p, w));
   const its = about(s, isIt, (p) => others.some((w) => !words(c.name).includes(w) && word(p, w)));
-  if (!e) return !!its && has(its, gone);
+  if (!e) return removes(its, [namePattern(c.name), ...words(c.name)]);
   const t = its ?? (!was && has(s, /\brace\b/) ? s : null);
   return !!t && (e.d == null || e.d === was?.d || saidDate(t, e.d)) && (e.dist == null || e.dist === was?.dist || saidDist(t, e.dist)) && (e.where == null || e.where === was?.where || saidName(t, e.where))
     && (e.result == null || e.result === was?.result || saidTime(t, e.result)) && (e.goal == null || e.goal === !!was?.goal || has(t, /\bgoal\b/))
@@ -236,20 +259,21 @@ function coversRace(s: Said, c: Extract<Change, { op: "race" }>): boolean {
 /* Does what he said name everything these changes would do, down to the values? */
 function covers(s: Said, changes: Change[]): boolean {
   const split = changes.filter((c): c is Extract<Change, { op: "split" }> => c.op === "split"), add = changes.find((c): c is Extract<Change, { op: "addDay" }> => c.op === "addDay");
-  if (add) { // he asks for the day; what goes in a new one is the Coach's to fill in
-    const known = findDay(s.db, add.name);
-    return has(s, /\b(add|create|make|new|put|bring back|start)\b/) && (saidName(s, add.name) || (!known && !s.db.programs[add.id] && has(s, /\bday\b/)))
-      && (add.dow == null || saidDow(s, add.dow)) && split.every((c) => splitDay(s.db, c.dow).role === c.run || (c.run === "none" ? has(s, /\bno run\b/) : !!c.run && has(s, ROLE_SAID[c.run])));
+  if (add) {
+    // He asks for the day by its name ("a Pump day", "a day called Pump"). What goes in a brand new one is the Coach's
+    // to fill in; the stored list of a day he had is only replaced from a card.
+    const had = !!s.db.programs[add.id], name = "(?:" + (had ? dayNames(s, add.id) : [namePattern(add.name)]).filter(Boolean).join("|") + ")";
+    if (name === "(?:)" || (had && add.items.length)) return false;
+    const asked = new RegExp("\\b(?:add|create|make|new|put|bring back|start)\\b.*\\b(?:" + name + " day\\b|day (?:called|named) " + name + "(?= on\\b| now\\b|$)" + (had ? "|" + name + "(?= (?:back|on|to|now)\\b|$)" : "") + ")");
+    return changes.every((c) => c === add || c.op === "split") && parts(s).some((p) => asked.test(p.t.replace(/&/g, "and")) && (add.dow == null || saidDow(p, add.dow))
+      && split.every((c) => splitDay(s.db, c.dow).role === c.run || (c.run === "none" ? has(p, /\bno run\b/) : !!c.run && has(p, ROLE_SAID[c.run]))));
   }
   if (split.length) return split.length === changes.length && coversSplit(s, split);
   return changes.length > 0 && changes.every((c) => {
     switch (c.op) {
       case "targets": return coversTargets(s, c);
-      case "removeDay": {
-        // "remove Pull day", never "remove pull-ups", "drop a set on Pull day" or "cut my pull day weights"
-        const called = [s.live.programs[c.id].name, c.id].map((n) => plain(n).replace(/ /g, "\\W+(?:and\\W+)?"));
-        return new RegExp("\\b" + GONE + " (?:(?:my|the|that|this|whole|entire) )*(?:" + called.join("|") + ")(?: days?)?(?:(?= (?:now|right|from my|completely|please)\\b)|\\s*(?:[.,!?;\\n]|$))").test(s.t.replace(/&/g, "and"));
-      }
+      // "remove Pull day", never "remove pull-ups", "drop a set on Pull day" or "cut my pull day weights"
+      case "removeDay": return removes(about(s, (p) => saidDay(p, c.id), (p) => liftDays(s.live).some((k) => k !== c.id && saidDay(p, k))), dayNames(s, c.id));
       case "renameDay": return has(s, /\b(rename|call|name)\b/) && saidDay(s, c.id) && saidName(s, c.name);
       case "program": return c.edits.length > 0 && c.edits.every((e) => coversExercise(s, c.id, e));
       case "run": return coversRun(s, c);

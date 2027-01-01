@@ -10,7 +10,7 @@ import { addDays, fromIso, niceDate } from "./dates";
 import { stepGoal, targetsFor } from "./food";
 import { DOW_NAMES, findDay, findRemovedDay, isActiveDay, kindInfo, liftDays, splitDay, WEEK_ORDER } from "./program";
 import {
-  allPlan, curZones, DIST_M, distMi, fitBasis, goalRace, hms, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
+  allPlan, curZones, DIST_M, distMi, fitBasis, goalRace, hms, isDist, keepPastRuns, migrateRunPlanToSplit, parseRaceTime, planFor, planLabel, racesAll, raceTimeHint, regenerate,
   RUN_TYPE, runFitness, setRun, shiftRun, stepTxt, zoneTxt,
 } from "./run";
 import { allItems, liftEdit, liftKey, plannedKind, prefill, prefillText, PRIORITY, schemeTarget, sessionFor } from "./training";
@@ -261,6 +261,7 @@ export function planChanges(db: Doc, strava: Strava, today: string, changes: Cha
           const known = racesAll(next).find((r) => r.name === c.name);
           if (!known && !c.change?.d) refuse("There is no race called \"" + c.name + "\". A new race needs a date.");
           if (c.change?.d !== undefined && !isDate(c.change.d)) refuse("Dates have to look like 2027-01-08.");
+          if (c.change?.dist !== undefined && c.change.dist !== known?.dist && !isDist(c.change.dist)) refuse("A distance has to look like 10K, 13.1 mi or half marathon.");
           next.races[c.name] = c.change === null ? { removed: true } : { ...(next.races[c.name] || {}), ...c.change };
           break;
         }
