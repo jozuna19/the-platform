@@ -50,9 +50,10 @@ describe("progression cue waits for the whole session", () => {
     expect(cue(at("Bench", MON, [[195, 6], [195, 6]]), { name: "Bench", scheme: "3 × 6" })!.kind).toBe("build");
     expect(cue(at("Bench", MON, [[195, 6], [195, 6], [195, 6]]), { name: "Bench", scheme: "3 × 6" })!.kind).toBe("progress");
   });
-  test("a cue from the last session (nothing logged today) works exactly as before", () => {
+  test("a cue from the last session (nothing logged today) needs that whole session too", () => {
     const e = ex("Bench", "4 × 6");
-    expect(cue(at("Bench", LAST, [[195, 6], [195, 6]]), e)).toMatchObject({ kind: "progress", detail: "Last: 195 lb × 6, 6" });
+    expect(cue(at("Bench", LAST, [[195, 6], [195, 6]]), e)).toMatchObject({ kind: "build", text: "Finish all 4 sets before adding weight", detail: "Last: 195 lb × 6, 6" });
+    expect(cue(at("Bench", LAST, [[195, 6], [195, 6], [195, 6], [195, 6]]), e)).toMatchObject({ kind: "progress", detail: "Last: 195 lb × 6, 6, 6, 6" });
     expect(cue([...at("Bench", BEFORE, [[185, 4]]), ...at("Bench", LAST, [[195, 6], [195, 5]])], e)!.kind).toBe("hold");
     expect(cue([], e)).toEqual({ kind: "none", text: "Log a session to get a progression cue" });
   });

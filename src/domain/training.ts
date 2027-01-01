@@ -120,13 +120,34 @@ export const setsOn = (db: Doc, name: string, d: string): Lift[] =>
 /* Warm-ups are logged like any set but count toward nothing: every number worked out from sets starts from these. */
 export const workingLifts = (db: Doc): Lift[] => db.lifts.filter((x) => !x.warm);
 export const workingSetsOn = (db: Doc, name: string, d: string): Lift[] => setsOn(db, name, d).filter((x) => !x.warm);
-export const warmupsOn = (db: Doc, name: string, d: string): Lift[] => setsOn(db, name, d).filter((x) => x.warm);
+/* The sets of a day that belong to the card `name`. Two cards can be one exercise under two names (Squat and Back
+ * Squat), and then each set is its own card's, as in setsOfCard in sync.js. A name without a card that day takes every
+ * set of the exercise. */
+function setsOfCard(db: Doc, name: string, d: string): Lift[] {
+  const card = findExercise(db.log[d]?.exercises || [], name), sets = setsOn(db, name, d);
+  return card ? sets.filter((x) => cardOf(db, x) === card) : sets;
+}
+export const warmupsOn = (db: Doc, name: string, d: string): Lift[] => setsOfCard(db, name, d).filter((x) => x.warm);
 
 /* the working sets of the last session before a day; a day with only warm-ups isn't one */
 export function lastSets(db: Doc, name: string, before: string): { d: string; sets: Lift[] } | null {
   let d = "";
   for (const x of db.lifts) if (!x.warm && x.d < before && x.d > d && liftKey(x.lift) === liftKey(name)) d = x.d;
   return d ? { d, sets: workingSetsOn(db, name, d) } : null;
+}
+
+/* The last session before a day that says how the card `name` went: its own working sets, and the card that asked for
+ * them. A day where that card was there but nothing was logged on it is passed over. On a day without that card the
+ * exercise's history still counts, but only the sets of one card of it, the one he logged last. */
+export function lastCardSets(db: Doc, name: string, before: string): { sets: Lift[]; card?: Exercise } | null {
+  const days = new Set(workingLifts(db).filter((x) => x.reps > 0 && x.d < before && liftKey(x.lift) === liftKey(name)).map((x) => x.d));
+  for (const d of [...days].sort().reverse()) {
+    const sets = setsOfCard(db, name, d).filter((x) => !x.warm && x.reps > 0);
+    if (!sets.length) continue;
+    const card = cardOf(db, sets[sets.length - 1]);
+    return { sets: sets.filter((x) => cardOf(db, x) === card), card };
+  }
+  return null;
 }
 
 export interface Prefill { wt: number; reps: number; source: "today" | "last" | "program" | "estimate" | "none" }
@@ -185,7 +206,7 @@ export function bestWeight(db: Doc, name: string): number | null {
 /* The working sets an exercise's done count stands for, oldest first: the ones its card logged (they carry an
  * id), or, for older logs, every lift of that name that day when that is not more than were ticked. */
 export function loggedSets(db: Doc, k: string, ex: Exercise): Lift[] {
-  const all = workingSetsOn(db, ex.name, k);
+  const all = setsOfCard(db, ex.name, k).filter((x) => !x.warm);
   if (all.length <= (ex.done || 0)) return all;
   return all.filter((x) => x.id);
 }
@@ -204,8 +225,10 @@ const marked = (x: Lift, warm: boolean, rpe: number | null): Lift => {
   return { ...set, ...(warm ? { warm: true as const, ...(counted ? { counted } : {}) } : {}), ...(rpe !== null && RPES.includes(rpe) ? { rpe } : {}) };
 };
 
-/* A set logged without a card (the Strength log). Not tied to a card, so it has no id. */
-export function logLoose(store: Store, k: string, lift: string, wt: number, reps: number, marks: SetMarks = {}): { pr: boolean } {
+/* A set logged without a card (the Strength log). Not tied to a card, so it has no id.
+ * invalid: the weight or reps can't be a set (the same rule as editing one), so nothing was saved. */
+export function logLoose(store: Store, k: string, lift: string, wt: number, reps: number, marks: SetMarks = {}): { pr: boolean; invalid?: boolean } {
+  if (!validSet(wt, reps)) return { pr: false, invalid: true };
   const best = bestWeight(store.db, lift);
   store.db.lifts.push(marked({ lift, wt, reps, d: k, ts: store.stamp() }, !!marks.warm, marks.rpe ?? null));
   store.save();
@@ -213,7 +236,8 @@ export function logLoose(store: Store, k: string, lift: string, wt: number, reps
 }
 
 /* A warm-up is logged on the card but isn't one of its sets: done and the target stay as they are. */
-export function logSet(store: Store, k: string, name: string, wt: number, reps: number, now = Date.now(), marks: SetMarks = {}): { pr: boolean; ignored?: boolean } {
+export function logSet(store: Store, k: string, name: string, wt: number, reps: number, now = Date.now(), marks: SetMarks = {}): { pr: boolean; ignored?: boolean; invalid?: boolean } {
+  if (!validSet(wt, reps)) return { pr: false, invalid: true };
   const seen = lastLog.get(store) || new Map<string, number>();
   lastLog.set(store, seen);
   const tap = k + "|" + liftKey(name);
@@ -243,7 +267,7 @@ export function undoSet(store: Store, k: string, name: string): "removed" | "unc
   const day = store.db.log[k], own = findExercise(day?.exercises || [], name);
   const ex = own || findExercise(sessionFor(store.db, k).exercises, name); // a draft's card can show a warm-up too
   if (!ex) return null;
-  const sets = setsOn(store.db, ex.name, k), counted = loggedSets(store.db, k, ex);
+  const sets = setsOfCard(store.db, ex.name, k), counted = loggedSets(store.db, k, ex);
   // a warm-up without an id waits its turn behind a checked-off set that came after it
   const tracked = sets.filter((x, i) => x.id || (x.warm && !sets.slice(i + 1).some((y) => !y.id && counted.includes(y))));
   const record = tracked[tracked.length - 1];
@@ -299,7 +323,7 @@ export function deleteSet(store: Store, record: Lift): DeletedSet | null {
   if (counted || set.counted) Sync.tookOff(db, set); // a warm-up marked `counted` took its checkmark off back then
   Sync.forget(db, "lifts", db.lifts, index);
   db.lifts.splice(index, 1);
-  if (gone.card && counted!.done === 0 && !setsOn(db, counted!.name, set.d).length) {
+  if (gone.card && counted!.done === 0 && !setsOfCard(db, counted!.name, set.d).length) {
     Sync.forget(db, `log.${set.d}.exercises`, day.exercises!, gone.card.index);
     day.exercises!.splice(gone.card.index, 1);
   }
@@ -325,6 +349,7 @@ export function restoreSet(store: Store, { record, index, card }: DeletedSet): b
 
 export const MAX_WT = 2000, MAX_REPS = 1000; // reps are seconds on a timed hold
 const validSet = (wt: number, reps: number) => wt >= 0 && wt <= MAX_WT && Number.isInteger(reps) && reps >= 1 && reps <= MAX_REPS;
+export const badSetText = (unit = "reps") => "Not saved. Weight is 0 to " + MAX_WT + " lb, " + unit + " 1 to " + MAX_REPS;
 /* what he typed into a set's two fields, as numbers, or null when they can't be a set */
 export function readSet(wt: string, reps: string): { wt: number; reps: number } | null {
   const n = (s: string) => (s.trim() === "" ? NaN : Number(s));
@@ -573,23 +598,20 @@ export function fmtSession(sets: Lift[]): string {
  * on top), else the scheme's set count. */
 export const prescribedSets = (ex: { scheme?: string; target?: number }): number =>
   typeof ex.target === "number" && isFinite(ex.target) && ex.target > 0 ? ex.target : parseScheme(ex.scheme).sets;
-/* The progression call for an exercise on day k: the viewed day's own sets if any are logged, else the
- * most recent earlier session. Uses the scheme's rep range; a single number is both bottom and top.
+/* The progression call for an exercise on day k: the sets its card has that day if any are logged, else
+ * the card's most recent earlier session (lastCardSets). Uses the scheme's rep range; a single number is both bottom and top.
  * Today's session is only called ready once every prescribed set is in: until then a set below the range
- * still says hold, and otherwise the cue says to keep going (never "Ready to progress" after 1–2 sets).
+ * still says hold, and otherwise the cue says to keep going (never "Ready to progress" after 1–2 sets). An earlier
+ * session he stopped short isn't ready either, by the sets its own card asked for.
  * Timed work gets no cue; with no history the cue only says to log a session. */
 export function progressionCue(db: Doc, ex: { name: string; scheme?: string; target?: number }, k: string): Cue | null {
   const m = (ex.scheme || "").match(SCHEME_RE);
   if (!m || m[4]) return null; // no rep scheme, or a timed one (planks, seconds)
   const lo = +m[2], hi = m[3] ? Math.max(+m[3], lo) : lo;
-  const today = workingSetsOn(db, ex.name, k).filter((x) => x.reps > 0);
-  const judged = today.length ? { sets: today, label: "Today" } : (() => {
-    const last = lastSets(db, ex.name, k);
-    const sets = last ? last.sets.filter((x) => x.reps > 0) : [];
-    return sets.length ? { sets, label: "Last" } : null;
-  })();
-  if (!judged) return { kind: "none", text: "Log a session to get a progression cue" };
-  const { sets, label } = judged;
+  const today = setsOfCard(db, ex.name, k).filter((x) => !x.warm && x.reps > 0);
+  const last = today.length ? null : lastCardSets(db, ex.name, k);
+  if (!today.length && !last) return { kind: "none", text: "Log a session to get a progression cue" };
+  const sets = last?.sets ?? today, card = last?.card, label = last ? "Last" : "Today";
   const detail = label + ": " + fmtSession(sets);
   if (sets.some((x) => x.reps < lo)) return { kind: "hold", text: "Hold weight — lock in target reps", detail };
   if (label === "Today") {
@@ -598,6 +620,8 @@ export function progressionCue(db: Doc, ex: { name: string; scheme?: string; tar
   }
   const sameWeight = sets.every((x) => x.wt === sets[0].wt);
   if (sets.every((x) => x.reps >= hi) && sameWeight) {
+    const target = prescribedSets(card?.target ? card : ex);
+    if (sets.length < target) return { kind: "build", text: "Finish all " + target + " sets before adding weight", detail };
     if (!sets[0].wt) return { kind: "progress", text: "Ready to progress: add reps", detail };
     const inc = progressionStep(ex.name);
     return { kind: "progress", text: "Ready to progress: +" + inc + " lb", detail, inc };

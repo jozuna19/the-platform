@@ -6,7 +6,7 @@ import { logWeight } from "../domain/coach";
 import { addDays, dowOf, niceDate } from "../domain/dates";
 import { foodOn } from "../domain/food";
 import { MUSCLE_NAMES, musclesFor, muscleStatus, type Muscle } from "../domain/muscles";
-import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, RUN_TYPE, setDefaultShoe } from "../domain/run";
+import { checkManualRun, editPlan, editShoes, manualPace, moveRun, planFor, planLabel, RUN_TYPE, setDefaultShoe } from "../domain/run";
 import { postingOn } from "../domain/stravaPost";
 import { trainingDays } from "../domain/streaks";
 import { supersetOf, toggleSuperset } from "../domain/supersets";
@@ -372,7 +372,12 @@ export function PlanSheet({ d }: { d?: string }) {
         if (!date || isNaN(miles) || miles <= 0) return toast("Need a date and miles");
         if (existing && d) { // keeps the workout's steps while its type and miles stay the same
           if (!moveRun(store, d, date, { type, mi: miles, note: note.trim() })) return toast(niceDate(date) + " is race day. Pick another day.");
-        } else editPlan(store, date, { type, mi: miles, note: note.trim() });
+        } else {
+          const there = planFor(store.db, date);
+          if (there?.type === "race") return toast(niceDate(date) + " is race day. Pick another day.");
+          if (there && !confirm(niceDate(date) + " already has " + planLabel(there) + ". Replace it?")) return;
+          editPlan(store, date, { type, mi: miles, note: note.trim() });
+        }
         closeSheet();
         toast(existing ? "Plan updated" : "Run added");
       }}>

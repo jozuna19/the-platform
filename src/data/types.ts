@@ -173,7 +173,7 @@ export interface Doc {
   proteinTarget?: number;
   profile?: { proteinTarget?: number } | null;
   runShoe?: Record<string, string>;
-  readyApplied?: Record<string, { from?: { type: RunType; mi: number; note: string }; ts?: number; undone?: boolean } | null>;
+  readyApplied?: Record<string, { from?: { type: RunType; mi: number; note: string; steps?: Step[] | null }; ts?: number; undone?: boolean } | null>;
 }
 
 /* Apple Health, read from the backend's own store and never written into the document. */

@@ -35,6 +35,15 @@ function localDay(stamp, now) {
   return s.slice(0, 10);
 }
 
+const hourFormat = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "2-digit", hourCycle: "h23" });
+// The night a sleep segment belongs to, by its end: after 6 pm it is the next morning's. Both the day and the hour are
+// John's, so a UTC ("Z") stamp is converted before either is read.
+function nightOf(end, now) {
+  const s = String(end).trim(), day = localDay(s, now), utc = /Z$/i.test(s) ? Date.parse(s) : NaN;
+  const hour = isNaN(utc) ? +(s.match(/^\d{4}-\d\d-\d\d[ T](\d\d)/) || [])[1] : +hourFormat.format(new Date(utc));
+  return hour >= 18 ? new Date(Date.parse(day) + DAY_MS).toISOString().slice(0, 10) : day;
+}
+
 function millis(stamp) {
   const iso = String(stamp || "").replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(?: ?([+-]\d\d):?(\d\d))?$/,
     (_, d, t, h, m) => d + "T" + t + (h ? h + ":" + m : ""));
@@ -122,9 +131,7 @@ function addSleep(getDay, data, now, touched) {
     if (pt.totalSleep == null && typeof pt.value === "string" && num(pt.value) === null) {
       const start = pt.startDate || pt.start || "", end = pt.endDate || pt.end || "";
       const a = millis(start), b = millis(end);
-      // Without sleepEnd, anything ending after 6 pm belongs to the next morning's night.
-      const shifted = String(end).replace(/^(\d{4}-\d\d-\d\d)[ T](1[89]|2\d).*/, (_, d) => new Date(Date.parse(d) + DAY_MS).toISOString().slice(0, 10));
-      const date = localDay(pt.sleepEnd || shifted || start, now);
+      const date = !pt.sleepEnd && end ? nightOf(end, now) : localDay(pt.sleepEnd || start, now);
       const day = getDay(date);
       day.sleepSegs = day.sleepSegs || {};
       day.sleepSegs[start + "|" + end] = { stage: stageOf(pt.value), a: isNaN(a) ? null : a, b: isNaN(b) ? null : b, qty: num(pt.qty) };

@@ -3,10 +3,10 @@
 import type { ChatMessage, DayKind, Doc, Food, Race } from "../data/types";
 import type { Store } from "../data/store";
 import type { Undo } from "./changes";
-import { isPlanTool, next7Days, ON_SCREEN, planAction, planContext, unlessPending, type ActionResult } from "./coachPlan";
+import { fingerprint, isPlanTool, next7Days, ON_SCREEN, planAction, planContext, unlessPending, type ActionResult } from "./coachPlan";
 import { mayApply } from "./sayso";
 import { addDays, clockTime, dowOf, gapDays, TZ } from "./dates";
-import { chosenKind, isDayDone, kindInfo, plannedKind, sessionFor, splitRunDays, splitRunSchedule, splitText } from "./training";
+import { chosenKind, isDayDone, isLiftKind, kindInfo, plannedKind, programItems, sessionFor, splitRunDays, splitRunSchedule, splitText } from "./training";
 import { addFoods, burnedOn, dayType, foodOn, foodStreak, targetsFor, totals } from "./food";
 import { GOAL_RANGE, START_WEIGHT, weighIns } from "./body";
 import * as run from "./run";
@@ -71,11 +71,25 @@ function thisWeek(store: Store, today: string) {
 }
 const raceLine = (today: string) => (r: Race) => r.name + " · " + r.d + " · in " + gapDays(today, r.d) + "d" + (r.goal ? " (GOAL)" : "");
 
+/* The plan as the card's advice rests on it: the next seven days' runs (workout, paces) and lifts (exercises, sets, loads),
+ * the split and the races. What he logs isn't in here, so a set doesn't rewrite the card. */
+function planPrint(store: Store, today: string): string {
+  const { db, strava } = store, zones = run.curZones(db, strava, today);
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const k = addDays(today, i), p = run.planFor(db, k), kind = plannedKind(db, k), lifting = isLiftKind(db, kind);
+    return [
+      p ? [p.type, p.mi, p.note, run.paceFor(p, zones), (p.steps || []).map((s) => run.stepTxt(s, zones))] : run.splitRun(db, k), kind,
+      lifting ? sessionFor(db, k).exercises.map((x) => [x.name, x.scheme, x.wt]) : null,
+      lifting ? programItems(db, kind).map((x) => [x.name, x.scheme, x.wt]) : null,
+    ];
+  });
+  return fingerprint([days, splitText(db), run.upcomingRaces(db, today).map((r) => [r.name, r.d, r.dist, !!r.goal])]);
+}
 /* the card is regenerated only when one of these changes */
 export function coachKey(store: Store, today: string) {
   const db = store.db, p = run.planFor(db, today), f = feelFor(db, today), d = p ? run.planDone(store.strava, p) : null;
   return ["p" + COACH_PROMPT_VERSION, today, p ? p.type + p.mi : "none", f ? (f.mood || "") + "|" + (f.tags || []).join(",") : "", d ? "done" : "todo",
-    run.trainStreak(store.strava, today), isDayDone(db, today) ? "lift" : "", Math.round(totals(foodOn(db, today)).cal / 300), plannedKind(db, today) || ""].join("#");
+    run.trainStreak(store.strava, today), isDayDone(db, today) ? "lift" : "", Math.round(totals(foodOn(db, today)).cal / 300), plannedKind(db, today) || "", planPrint(store, today)].join("#");
 }
 
 export function todayPayload(store: Store, today: string, now = new Date()) {

@@ -134,7 +134,7 @@ describe("double progression", () => {
     expect(cue(at("Back Squat", LAST, [[275, 6], [275, 5], [275, 6]]), "3 × 6", "Back Squat")!.kind).toBe("hold");
   });
   test("judges the most recent session before the viewed day, not an older one", () => {
-    const lifts = [...at("Bench", BEFORE, [[185, 4], [185, 4]]), ...at("Bench", LAST, [[195, 6], [195, 6]])];
+    const lifts = [...at("Bench", BEFORE, [[185, 4], [185, 4]]), ...at("Bench", LAST, [[195, 6], [195, 6], [195, 6]])];
     expect(cue(lifts, "3 × 6")!.kind).toBe("progress");
   });
   test("when the viewed day already has sets, judges that session", () => {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { toast, useStore } from "../data/app";
 import type { Store } from "../data/store";
 import type { Lift } from "../data/types";
-import { deleteSet, DOUBLE_TAP_MS, editSet, MAX_REPS, MAX_WT, readSet, restoreSet, RPES } from "../domain/training";
+import { badSetText, deleteSet, DOUBLE_TAP_MS, editSet, MAX_REPS, MAX_WT, readSet, restoreSet, RPES } from "../domain/training";
 import { Icon } from "../ui/icons";
 
 let lastDelete = 0;
@@ -64,7 +64,7 @@ export function useSetEdit(rec: Lift, label: string, unit = "reps") {
     const next = readSet(changed.wt ? d.wt : String(rec.wt), changed.reps ? d.reps : String(rec.reps));
     if (!next) {
       if (leaving) set(null);
-      if (!quiet) toast("Not saved. Weight is 0 to " + MAX_WT + " lb, " + unit + " 1 to " + MAX_REPS);
+      if (!quiet) toast(badSetText(unit));
       return false;
     }
     set(null);

@@ -236,7 +236,8 @@ async function stravaActivities(env, days, force) {
   if (!t) return null;
   const after = Math.floor((Date.now() - days * 86400000) / 1000);
   const acts = [];
-  for (let page = 1; page <= 3; page++) {
+  // With `after`, Strava lists the oldest first, so stopping early would drop the newest: read until a short page.
+  for (let page = 1; ; page++) {
     const r = await fetch("https://www.strava.com/api/v3/athlete/activities?" + new URLSearchParams({ after: String(after), per_page: "100", page: String(page) }),
       { headers: { Authorization: "Bearer " + t.access_token } });
     if (r.status === 401) { await env.PLATFORM_STATE.delete(STRAVA_KEY); throw new Error("strava token rejected; reconnect"); }

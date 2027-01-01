@@ -13,6 +13,7 @@ import { createWakeLock } from "../ui/wakeLock";
 
 export const store = createStore({
   storage: localStorage,
+  locks: navigator.locks, // undefined in an old browser
   fetch: (input, init) => window.fetch(input, init),
   setTimeout: (fn, ms) => window.setTimeout(fn, ms),
   clearTimeout: (id) => window.clearTimeout(id),

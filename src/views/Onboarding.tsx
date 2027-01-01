@@ -3,18 +3,26 @@ import { useState } from "preact/hooks";
 import { closeSheet, today, toast, useStore } from "../data/app";
 import { niceDate } from "../domain/dates";
 import {
-  DIST_M, distMi, goalLabel, hms, paceZones, parseRaceTime, predictSec, raceTimeHint, rebuildRunPlan, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
+  currentLoad, DIST_M, distMi, goalLabel, hms, paceZones, parseRaceTime, predictSec, raceTimeHint, rebuildRunPlan, resultDate, stravaDefaults, upcomingRaces, vdotFrom, ZONE_NAME, zoneTxt,
+  type Load,
 } from "../domain/run";
 import { runRoles, splitDay, splitRunDays, splitRunSchedule } from "../domain/training";
 import { Segmented, Sheet, Stepper } from "../ui/kit";
 
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const TOTAL = 6;
+const LOAD_FROM: Record<Load["from"], string> = {
+  strava: "Pulled from your last weeks on Strava. Adjust if it looks off.",
+  plan: "From the last weeks of your plan. Adjust if it looks off.",
+  profile: "From the last time you built your plan. Adjust if it looks off.",
+  none: "Set these to what you run now.",
+};
 
 export function Onboarding() {
   const store = useStore();
   const day = today.get();
   const [seed] = useState(() => stravaDefaults(store.strava, day));
+  const [load] = useState(() => currentLoad(store.db, store.strava, day)); // his mileage now, not when the plan was first built
   const [step, setStep] = useState(0);
   const [f, setF] = useState(() => {
     const p = store.db.runProfile;
@@ -28,8 +36,8 @@ export function Onboarding() {
       refTime: p?.ref?.manual ? hms(p.ref.sec) : "30:00",
       // run days are the weekly split's, not a choice made here
       ...splitRunSchedule(store.db),
-      weeklyMi: p?.weeklyMi || seed.weeklyMi,
-      longMi: p?.longMi || seed.longMi,
+      weeklyMi: load.weeklyMi,
+      longMi: load.longMi,
       push: !!p?.push,
     };
   });
@@ -44,7 +52,7 @@ export function Onboarding() {
       return { m: a.mi * 1609.34, sec: a.min * 60, label: a.mi.toFixed(2) + " mi in " + hms(a.min * 60) + " (" + niceDate(a.date) + ")", date: a.date };
     }
     const sec = parseRaceTime(f.refTime, (DIST_M[f.refDist] || 5000) / 1609.34);
-    return sec ? { m: DIST_M[f.refDist], sec, label: f.refDist + " in " + hms(sec), dist: f.refDist, manual: true, date: day } : null;
+    return sec ? { m: DIST_M[f.refDist], sec, label: f.refDist + " in " + hms(sec), dist: f.refDist, manual: true, date: resultDate(store.db.runProfile, f.refDist, sec, day) } : null;
   };
   const ref = reference();
   const vdot = ref ? vdotFrom(ref.m, ref.sec) : null;
@@ -57,11 +65,13 @@ export function Onboarding() {
     if (step === 2 && !ref) return toast("Enter a time like " + raceTimeHint((DIST_M[f.refDist] || 5000) / 1609.34));
     if (step === 3 && !f.days.length) return toast("Add a run day to your weekly split in Settings first");
     if (step < TOTAL - 1) return setStep(step + 1);
+    // a number he left alone isn't one he set: the build then goes on from the week he is in
+    const now = currentLoad(store.db, store.strava, day), given = { weeklyMi: f.weeklyMi !== now.weeklyMi, longMi: f.longMi !== now.longMi };
     store.db.runProfile = {
       goalRace: f.goalRace, goalSec, ref: ref!, ...splitRunSchedule(store.db), roles: runRoles(store.db),
       weeklyMi: f.weeklyMi, longMi: f.longMi, push: f.push, created: day,
     };
-    const count = rebuildRunPlan(store, day);
+    const count = rebuildRunPlan(store, day, given);
     closeSheet();
     toast("Plan built · " + count + " runs");
   };
@@ -129,9 +139,9 @@ export function Onboarding() {
       {step === 4 && (
         <>
           <h4>How much are you running now?</h4>
-          <p class="muted small">Pulled from your last 4 weeks on Strava. Adjust if it looks off.</p>
+          <p class="muted small">{LOAD_FROM[load.from]}</p>
           <Stepper label="miles per week" unit="mi / week" value={f.weeklyMi} step={0.5} min={5} onChange={(v) => patch({ weeklyMi: Math.min(40, v) })} />
-          <Stepper label="longest recent run" unit="longest mi" value={f.longMi} step={0.5} min={2} onChange={(v) => patch({ longMi: Math.min(14, v) })} />
+          <Stepper label="longest recent run" unit="longest mi" value={f.longMi} step={0.5} min={2} onChange={(v) => patch({ longMi: Math.min(26, v) })} />
           <Segmented label="How hard should it build?" value={f.push ? "push" : "steady"} options={[["steady", "Steady · +8% a week"], ["push", "Push · +12% a week"]]} onChange={(v) => patch({ push: v === "push" })} />
         </>
       )}

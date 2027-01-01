@@ -81,6 +81,19 @@ test("unsummarized sleep is totalled and overlapping sources count once", () => 
   assert.equal(hs[TODAY].recovery.sleep.awake, 0.25);
 });
 
+test("sleep segments without sleepEnd: UTC and local stamps put one night on one morning", () => {
+  const night = (...ends) => merge({}, metric("sleep_analysis", ends.map(([startDate, endDate]) => ({ startDate, endDate, value: "Core" }))));
+  const days = (hs) => Object.keys(hs).filter((d) => hs[d].recovery).map((d) => [d, hs[d].recovery.sleepHrs]);
+  // 9 pm to 11 pm and 11 pm to 1 am in New York: both end on a January 2 UTC date, one of them on January 1 here
+  assert.deepEqual(days(night(["2027-01-02T02:00:00Z", "2027-01-02T04:00:00Z"], ["2027-01-02T04:00:00Z", "2027-01-02T06:00:00Z"])), [["2027-01-02", 4]]);
+  assert.deepEqual(days(night([at("2027-01-01", "21:00:00"), at("2027-01-01", "23:00:00")], [at("2027-01-01", "23:00:00"), at("2027-01-02", "01:00:00")])), [["2027-01-02", 4]]);
+  // 6:30 pm UTC is an afternoon here: that nap stays on its own day
+  assert.deepEqual(days(night(["2027-01-02T17:30:00Z", "2027-01-02T18:30:00Z"])), [["2027-01-02", 1]]);
+  // in summer 6 pm is 22:00Z, and a month's last evening moves to the next month
+  assert.deepEqual(days(night(["2026-07-31T21:00:00Z", "2026-07-31T21:59:00Z"])).map((x) => x[0]), ["2026-07-31"]);
+  assert.deepEqual(days(night(["2026-07-31T21:00:00Z", "2026-07-31T22:00:00Z"])).map((x) => x[0]), ["2026-08-01"]);
+});
+
 test("a clipped night does not overwrite the full one", () => {
   const night = (totalSleep) => metric("sleep_analysis", [{ date: at(TODAY), totalSleep }]);
   const hs = merge({}, night(7.4), DAILY);
