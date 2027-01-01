@@ -39,12 +39,15 @@ export const sheet = atom<SheetState | null>(null);
 export const openSheet = (id: string, props?: any) => sheet.set({ id, props });
 export const closeSheet = () => sheet.set(null);
 
-export const toastMessage = atom<{ text: string; n: number } | null>(null);
+export interface ToastAction { label: string; run: () => void }
+export const toastMessage = atom<{ text: string; n: number; action?: ToastAction } | null>(null);
+/* one with a button stays long enough to reach it */
+export const TOAST_MS = 2200, TOAST_ACTION_MS = 6000;
 let toasts = 0;
-export function toast(text: string) {
+export function toast(text: string, action?: ToastAction) {
   const n = ++toasts;
-  toastMessage.set({ text, n });
-  window.setTimeout(() => { if (toastMessage.get()?.n === n) toastMessage.set(null); }, 2200);
+  toastMessage.set({ text, n, action });
+  window.setTimeout(() => { if (toastMessage.get()?.n === n) toastMessage.set(null); }, action ? TOAST_ACTION_MS : TOAST_MS);
 }
 export const flash = atom<string | null>(null);
 export function showFlash(text: string) {

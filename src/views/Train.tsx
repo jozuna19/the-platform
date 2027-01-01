@@ -4,7 +4,7 @@ import { mondayOf, niceDate } from "../domain/dates";
 import { MUSCLE_NAMES, musclesFor, recovering } from "../domain/muscles";
 import { planFor, planLabel } from "../domain/run";
 import {
-  bestWeight, deleteLift, DOUBLE_TAP_MS, editSet, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
+  bestWeight, DOUBLE_TAP_MS, kindInfo, kindOrder, lastSessionOf, lastSets, liftKey, loggedOn, loggedSets, logSet,
   parseScheme, plannedKind, prefill, removeExercise, repeatLast, sessionFor, setKind, setsSummary, suggestions, toggleCardio, toggleFinished,
   addExercise, fmtSets, priorityVolume, progressionCue, undoSet,
 } from "../domain/training";
@@ -15,6 +15,7 @@ import { BodyModel, MapToggle, useMapOpen } from "../ui/BodyModel";
 import { Icon } from "../ui/icons";
 import { Bar, Card, Stepper } from "../ui/kit";
 import { WeekStrip } from "../ui/WeekStrip";
+import { DeleteSet, useSetEdit } from "./loggedSet";
 import { PlanUpdates } from "./suggestions";
 import { dayHighlight } from "./Today";
 
@@ -43,14 +44,24 @@ export function KindGrid({ day, current, onPick }: { day: string; current: strin
   );
 }
 
-/* the same logged set, even after a sync redrew the list */
-const sameSet = (a: Lift, b: Lift) => (a.id && b.id ? a.id === b.id : a.d === b.d && a.lift === b.lift && a.ts === b.ts && a.wt === b.wt && a.reps === b.reps);
+/* stays put through an edit, so the row isn't rebuilt under his finger */
+const setKey = (x: Lift, i: number) => x.id || (x.ts || x.d) + x.lift + i;
+
+function LoggedRow({ rec, n, name, unit }: { rec: Lift; n: number; name: string; unit: string }) {
+  const edit = useSetEdit(rec, "Set " + n, unit);
+  return (
+    <li class="set" data-state="done" data-editing={edit.editing || undefined} {...edit.row}>
+      <span class="set-n mono">{n}</span>
+      <span class="set-vals mono">{edit.wt}<small>lb</small><span aria-hidden="true">×</span>{edit.reps}{unit === "sec" && <small>sec</small>}</span>
+      {edit.editing ? <>{edit.save}{edit.cancel}</> : <><Icon name="check" size={13} stroke={3} /><DeleteSet rec={rec} label={"set " + n + ", " + name} /></>}
+    </li>
+  );
+}
 
 function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: string; selected: boolean; onSelect: () => void }) {
   const store = useStore();
   const [draft, setDraft] = useState<{ wt?: number; reps?: number }>({});
   const [locked, setLocked] = useState(0);
-  const [editing, setEditing] = useState<{ rec: Lift; wt: string; reps: string } | null>(null);
   const lastTap = useRef(0);
   const db = store.db;
   const scheme = parseScheme(ex.scheme);
@@ -100,29 +111,11 @@ function ExerciseCard({ ex, day, selected, onSelect }: { ex: Exercise; day: stri
       <ol class="sets">
         {Array.from({ length: Math.max(ex.target, ex.done) }, (_, i) => {
           const done = i < ex.done, rec = records[i], plan = prefill(db, ex, day, i);
-          if (done && rec && editing && sameSet(editing.rec, rec)) {
-            const save = () => {
-              const w = parseFloat(editing.wt), r = parseInt(editing.reps, 10);
-              if (!editSet(store, rec, w, r)) return toast("Enter a weight of 0 or more and at least 1 rep");
-              setEditing(null);
-              toast("Set " + (i + 1) + " updated");
-            };
-            return (
-              <li key={i} class="set" data-state="edit">
-                <span class="set-n mono">{i + 1}</span>
-                <input class="mono" type="number" inputMode="decimal" min="0" step="2.5" aria-label={"Set " + (i + 1) + " weight"} value={editing.wt} onInput={(e) => setEditing({ ...editing, wt: (e.target as HTMLInputElement).value })} />
-                <input class="mono" type="number" inputMode="numeric" min="1" aria-label={"Set " + (i + 1) + " " + unit} value={editing.reps} onInput={(e) => setEditing({ ...editing, reps: (e.target as HTMLInputElement).value })} />
-                <button class="link" onClick={save}>save</button>
-                <button class="link" onClick={() => setEditing(null)}>cancel</button>
-              </li>
-            );
-          }
+          if (done && rec) return <LoggedRow key={setKey(rec, i)} rec={rec} n={i + 1} name={ex.name} unit={unit} />;
           return (
-            <li key={i} class="set" data-state={done ? "done" : i === ex.done ? "next" : "todo"}
-              onClick={done && rec ? () => setEditing({ rec, wt: String(rec.wt), reps: String(rec.reps) }) : undefined}
-              title={done && rec ? "Tap to edit" : undefined} role={done && rec ? "button" : undefined}>
+            <li key={i} class="set" data-state={done ? "done" : i === ex.done ? "next" : "todo"}>
               <span class="set-n mono">{i + 1}</span>
-              <span class="mono">{done ? (rec ? load(rec.wt) + " × " + rec.reps : "—") : i === ex.done ? load(wt) + " × " + reps : load(plan.wt) + " × " + plan.reps}</span>
+              <span class="mono">{done ? "—" : i === ex.done ? load(wt) + " × " + reps : load(plan.wt) + " × " + plan.reps}</span>
               {done && <Icon name="check" size={13} stroke={3} />}
             </li>
           );
@@ -215,6 +208,18 @@ function Suggestions({ day }: { day: string }) {
   );
 }
 
+function HistoryRow({ rec, pr }: { rec: Lift; pr: boolean }) {
+  const edit = useSetEdit(rec, rec.lift);
+  return (
+    <tr data-editing={edit.editing || undefined} {...edit.row}>
+      <td>{rec.lift}{pr && <span class="pr">PR</span>}</td>
+      <td>{edit.wt}</td><td>{edit.reps}</td>
+      <td class="mono">{edit.editing ? edit.save : rec.d.slice(5)}</td>
+      <td>{edit.editing ? edit.cancel : <DeleteSet rec={rec} label={"set, " + rec.lift + " " + rec.wt + " × " + rec.reps} />}</td>
+    </tr>
+  );
+}
+
 function History({ day }: { day: string }) {
   const store = useStore();
   const [f, setF] = useState({ lift: "", wt: "", reps: "" });
@@ -244,13 +249,7 @@ function History({ day }: { day: string }) {
           <tbody>
             {rows.map((x, i) => {
               const pr = lifts.length > 1 && x.wt > 0 && lifts.every((y) => liftKey(y.lift) !== liftKey(x.lift) || x.wt >= y.wt);
-              return (
-                <tr key={(x.ts || x.d) + x.lift + i}>
-                  <td>{x.lift}{pr && <span class="pr">PR</span>}</td>
-                  <td class="mono">{x.wt}</td><td class="mono">{x.reps}</td><td class="mono">{x.d.slice(5)}</td>
-                  <td><button class="iconbtn sm" aria-label={"Delete " + x.lift} onClick={() => { deleteLift(store, x); toast("Removed"); }}><Icon name="x" size={14} /></button></td>
-                </tr>
-              );
+              return <HistoryRow key={setKey(x, i)} rec={x} pr={pr} />;
             })}
           </tbody>
         </table>

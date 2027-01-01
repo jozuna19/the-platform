@@ -197,34 +197,91 @@ export function undoSet(store: Store, k: string, name: string) {
   if (!ex || ex.done < 1) return;
   const tracked = setsOn(store.db, ex.name, k).filter((x) => x.id);
   const record = tracked[tracked.length - 1];
-  ex.done -= 1;
-  store.db.log[k].finished = false;
+  uncount(store.db.log[k], ex);
   if (record) store.remove("lifts", (db) => db.lifts, record);
   else store.save(); // a legacy checkmark: nothing says which lift (if any) it stands for
 }
 
-/* Deletes one lift from the Strength log and keeps that day's workout count in step with it. */
-export function deleteLift(store: Store, record: Lift): boolean {
-  const db = store.db;
-  if (!db.lifts.some((x) => Sync.same(x, record))) return false;
-  const ex = findExercise(db.log[record.d]?.exercises || [], record.lift)
-    || (db.log[record.d]?.exercises || []).find((x) => liftKey(x.name) === liftKey(record.lift));
-  if (ex && ex.done > 0 && loggedSets(db, record.d, ex).some((x) => Sync.same(x, record))) {
-    ex.done -= 1;
-    db.log[record.d].finished = false;
-  }
-  return store.remove("lifts", (d) => d.lifts, record);
+/* One set less on a card. A set logged past the program had raised the target; taking one away brings it back
+ * down (never under the program), so the progression cue doesn't wait for a set nobody planned. */
+function uncount(day: DayLog, ex: Exercise) {
+  ex.done -= 1;
+  day.finished = false;
+  const planned = ex.scheme ? schemeTarget(ex.scheme) : ex.target;
+  if (ex.target > planned) ex.target = Math.max(planned, ex.done);
 }
 
-/* Changes a logged set's weight or reps. The old record gets a tombstone so other devices drop it too. */
+/* Where a logged set is now. A sync may have replaced the document since it was drawn: a set with an id is
+ * still the same set after an edit on another device, one without is found by its values. */
+const findSet = (db: Doc, record: Lift) => db.lifts.findIndex((x) => (record.id ? x.id === record.id : Sync.same(x, record)));
+
+/* the card a lift belongs to on its day, if that day has one */
+function cardOf(db: Doc, x: Lift): Exercise | undefined {
+  const list = db.log[x.d]?.exercises || [];
+  return findExercise(list, x.lift) || list.find((e) => liftKey(e.name) === liftKey(x.lift));
+}
+
+/* a deleted set, with what Undo needs to put everything back */
+export interface DeletedSet { record: Lift; index: number; card?: { ex: Exercise; index: number; finished: boolean } }
+
+/* Deletes exactly one logged set, on every device, and keeps that day's card in step with it. When it was the
+ * exercise's last set that day, the exercise goes too. Null when the set is already gone. */
+export function deleteSet(store: Store, record: Lift): DeletedSet | null {
+  const db = store.db, index = findSet(db, record);
+  if (index < 0) return null;
+  const set = db.lifts[index], day = db.log[set.d], ex = cardOf(db, set);
+  const gone: DeletedSet = { record: set, index };
+  const counted = ex && ex.done > 0 && loggedSets(db, set.d, ex).includes(set) ? ex : null;
+  if (counted) {
+    gone.card = { ex: { ...counted }, index: day.exercises!.indexOf(counted), finished: !!day.finished };
+    uncount(day, counted);
+  }
+  Sync.forget(db, "lifts", db.lifts, index);
+  db.lifts.splice(index, 1);
+  if (gone.card && counted!.done === 0 && !setsOn(db, counted!.name, set.d).length) {
+    Sync.forget(db, `log.${set.d}.exercises`, day.exercises!, gone.card.index);
+    day.exercises!.splice(gone.card.index, 1);
+  }
+  store.save();
+  return gone;
+}
+
+/* Undo for deleteSet: the set, its card's count and, if it went too, the exercise. False when it is already back. */
+export function restoreSet(store: Store, { record, index, card }: DeletedSet): boolean {
+  const db = store.db;
+  if (!Sync.restore(db, "lifts", db.lifts, index, record)) return false;
+  if (card) {
+    const day = (db.log[record.d] ||= {}), list = (day.exercises ||= []), ex = findExercise(list, card.ex.name);
+    if (ex) {
+      ex.done += 1;
+      ex.target = Math.max(ex.target, card.ex.target, ex.done);
+    } else Sync.restore(db, `log.${record.d}.exercises`, list, card.index, { ...card.ex, done: 1 });
+    if (card.finished) day.finished = true;
+  }
+  store.save();
+  return true;
+}
+
+export const MAX_WT = 2000, MAX_REPS = 1000; // reps are seconds on a timed hold
+const validSet = (wt: number, reps: number) => wt >= 0 && wt <= MAX_WT && Number.isInteger(reps) && reps >= 1 && reps <= MAX_REPS;
+/* what he typed into a set's two fields, as numbers, or null when they can't be a set */
+export function readSet(wt: string, reps: string): { wt: number; reps: number } | null {
+  const n = (s: string) => (s.trim() === "" ? NaN : Number(s));
+  const set = { wt: Math.round(n(wt) * 100) / 100, reps: n(reps) };
+  return validSet(set.wt, set.reps) ? set : null;
+}
+
+/* Changes a logged set's weight or reps in place. A set with an id stays the same record everywhere; the values
+ * it had get a tombstone for devices that key it by them (an older build, or any set without an id). */
 export function editSet(store: Store, record: Lift, wt: number, reps: number): boolean {
-  if (!isFinite(wt) || !isFinite(reps) || wt < 0 || reps <= 0) return false;
-  const list = store.db.lifts;
-  const i = list.findIndex((x) => Sync.same(x, record));
+  if (!validSet(wt, reps)) return false;
+  const list = store.db.lifts, i = findSet(store.db, record);
   if (i < 0) return false;
   if (list[i].wt === wt && list[i].reps === reps) return true;
-  Sync.forget(store.db, "lifts", list, i);
-  const next: Lift = { ...list[i], wt, reps, rev: store.stamp() + 1 };
+  const next: Lift = { ...list[i], wt, reps };
+  if (next.id) Sync.retireLegacyKey(store.db, "lifts", list, i, next);
+  else Sync.forget(store.db, "lifts", list, i);
+  next.rev = store.stamp() + 1;
   list.splice(i, 1, next);
   store.save();
   return true;

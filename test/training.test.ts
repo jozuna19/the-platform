@@ -5,7 +5,7 @@ import { Sync } from "../src/data/sync";
 import type { Doc, ProgramItem } from "../src/data/types";
 import { MUSCLES, musclesFor, type Muscle } from "../src/domain/muscles";
 import {
-  addExercise, chosenKind, DAY_KINDS, isDayDone, isDayKind, isLiftKind, setsSummary, suggestions, deleteLift, DOUBLE_TAP_MS, editSet, kindOrder, LIBRARY, liftingKindFor, loggedOn, loggedSets, logSet,
+  addExercise, chosenKind, DAY_KINDS, isDayDone, isDayKind, isLiftKind, setsSummary, suggestions, deleteSet, DOUBLE_TAP_MS, editSet, kindOrder, LIBRARY, liftingKindFor, loggedOn, loggedSets, logSet,
   plannedKind, removeExercise, sessionFor, setKind, setsOn, undoSet,
 } from "../src/domain/training";
 import { applyAction } from "../src/domain/coach";
@@ -195,7 +195,7 @@ describe("Strength log deletes keep the workout count in step", () => {
     logSet(store, MON, "Back Squat", 285, 5, tick());
     store.db.log[MON].finished = true;
     const last = store.db.lifts[1];
-    expect(deleteLift(store, last)).toBe(true);
+    expect(deleteSet(store, last)).toMatchObject({ record: last, index: 1 });
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
     expect(store.db.log[MON].finished).toBe(false);
     expect(store.db.lifts.map((x) => x.wt)).toEqual([275]);
@@ -205,14 +205,14 @@ describe("Strength log deletes keep the workout count in step", () => {
     const store = localStore();
     logSet(store, MON, "Back Squat", 275, 6, tick());
     store.db.lifts.push({ lift: "Back Squat", wt: 135, reps: 10, d: MON, ts: store.stamp() });
-    deleteLift(store, store.db.lifts[1]);
+    deleteSet(store, store.db.lifts[1]);
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
   });
 
   test("a lift that is already gone changes nothing", () => {
     const store = localStore();
     logSet(store, MON, "Back Squat", 275, 6, tick());
-    expect(deleteLift(store, { lift: "Back Squat", wt: 1, reps: 1, d: MON, ts: 1 })).toBe(false);
+    expect(deleteSet(store, { lift: "Back Squat", wt: 1, reps: 1, d: MON, ts: 1 })).toBeNull();
     expect(ex(store, MON, "Back Squat")!.done).toBe(1);
   });
 });

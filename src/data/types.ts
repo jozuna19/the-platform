@@ -54,6 +54,8 @@ export interface Exercise {
   /* a weight planned for this day only */
   wt?: number;
   ts?: number;
+  /* when Undo put it back after a delete, so it outlives the delete's tombstone */
+  rev?: number;
 }
 export interface DayLog {
   kind?: DayKind | null;
@@ -62,7 +64,8 @@ export interface DayLog {
   done?: boolean;
   sets?: Record<string, number>;
 }
-/* id is set on sets logged from a workout card, so undo and edits touch exactly that set */
+/* id is set on sets logged from a workout card, so undo and edits touch exactly that set and it merges as one
+ * set on every device. rev: when it was last edited, or put back by Undo */
 export interface Lift { lift: string; wt: number; reps: number; d: string; ts?: number; rev?: number; id?: string }
 export interface ManualRun { mi: number; t: string; d: string; ts?: number }
 export interface Weight { d: string; v: number }

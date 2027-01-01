@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import gsap from "gsap";
 import {
-  flash, goTab, openSheet, pwa, sheet, tab, theme, toastMessage, today, toggleTheme, useStore, viewing, wakeLock, type Tab,
+  flash, goTab, openSheet, pwa, sheet, tab, theme, today, toggleTheme, useStore, viewing, wakeLock, type Tab,
 } from "./data/app";
 import { swWaiting } from "./data/pwa";
 import { sessionFor } from "./domain/training";
@@ -10,6 +10,7 @@ import { wantWakeLock } from "./ui/wakeLock";
 import { niceDate } from "./domain/dates";
 import { useAtom } from "./ui/atom";
 import { Icon, type IconName } from "./ui/icons";
+import { Toast } from "./ui/kit";
 import { APP_VERSION } from "./version";
 import { CoachSheet } from "./views/Coach";
 import { AiFoodSheet, AmountSheet, DigestSheet, FoodEditSheet, QuickAddSheet, RecipeSheet, SaveMealSheet, TargetsSheet } from "./views/foodSheets";
@@ -126,7 +127,7 @@ function useReveal(view: Tab) {
 
 export function App() {
   const current = useAtom(tab);
-  const open = useAtom(sheet), message = useAtom(toastMessage), pr = useAtom(flash);
+  const open = useAtom(sheet), pr = useAtom(flash);
   const View = VIEWS[current];
   const Open = open ? SHEETS[open.id] : null;
   useReveal(current);
@@ -140,7 +141,7 @@ export function App() {
       {!open && <UndoBar />}
       {Open && <Open key={open!.id} {...open!.props} />}
       {pr && <div class="prflash brackets" role="status">{pr}</div>}
-      <div class="toast" role="status" data-on={message ? true : undefined}>{message?.text}</div>
+      <Toast />
     </>
   );
 }

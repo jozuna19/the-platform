@@ -1,0 +1,99 @@
+/* Controls for one logged set, the same wherever sets are listed (an exercise card, the Strength log): tap its
+ * weight or reps to change them in place, tap the X to delete just that set. */
+import { useEffect, useRef, useState } from "preact/hooks";
+import { toast, useStore } from "../data/app";
+import type { Store } from "../data/store";
+import type { Lift } from "../data/types";
+import { deleteSet, DOUBLE_TAP_MS, editSet, MAX_REPS, MAX_WT, readSet, restoreSet } from "../domain/training";
+import { Icon } from "../ui/icons";
+
+let lastDelete = 0;
+/* No confirm: Undo is right there. The rows move up when one goes, so the second half of a double tap would land
+ * on the next set; it is ignored. */
+function removeSet(store: Store, rec: Lift) {
+  const now = Date.now();
+  if (now - lastDelete >= 0 && now - lastDelete < DOUBLE_TAP_MS) return;
+  const gone = deleteSet(store, rec);
+  if (!gone) return toast("That set is already gone");
+  lastDelete = now;
+  toast("Set deleted", { label: "Undo", run: () => toast(restoreSet(store, gone) ? "Set restored" : "That set is already back") });
+}
+
+export function DeleteSet({ rec, label }: { rec: Lift; label: string }) {
+  const store = useStore();
+  return <button type="button" class="iconbtn sm set-x" aria-label={"Delete " + label} onClick={() => removeSet(store, rec)}><Icon name="x" size={14} /></button>;
+}
+
+interface Draft { wt: string; reps: string; from: { wt: string; reps: string } }
+
+/* The weight and reps are real fields styled as text, so one tap focuses them and opens the phone's keypad.
+ * Enter, Save or leaving the row saves; Escape or Cancel doesn't. Spread `row` on the element that holds both
+ * fields and the buttons. */
+export function useSetEdit(rec: Lift, label: string, unit = "reps") {
+  const store = useStore();
+  const draft = useRef<Draft | null>(null); // a ref: blur can fire before the next draw
+  const pressing = useRef(false);
+  const [, draw] = useState(0);
+  const set = (d: Draft | null) => { draft.current = d; draw((n) => n + 1); };
+  const open = (): Draft => { const from = { wt: String(rec.wt), reps: String(rec.reps) }; return { ...from, from }; };
+
+  /* leaving: the row is losing focus, so an unusable value is dropped instead of kept open */
+  const save = (leaving: boolean, quiet = false) => {
+    const d = draft.current;
+    if (!d) return true;
+    const changed = { wt: d.wt !== d.from.wt, reps: d.reps !== d.from.reps };
+    if (!changed.wt && !changed.reps) { set(null); return true; } // only looked at
+    // a field he left alone takes the set's current value: a sync may have changed it meanwhile
+    const next = readSet(changed.wt ? d.wt : String(rec.wt), changed.reps ? d.reps : String(rec.reps));
+    if (!next) {
+      if (leaving) set(null);
+      if (!quiet) toast("Not saved. Weight is 0 to " + MAX_WT + " lb, " + unit + " 1 to " + MAX_REPS);
+      return false;
+    }
+    set(null);
+    const ok = editSet(store, rec, next.wt, next.reps);
+    if (!quiet) toast(ok ? "Set updated" : "That set is already gone");
+    return ok;
+  };
+  const latest = useRef(save);
+  latest.current = save;
+  useEffect(() => () => void latest.current(true, true), []); // switching tab or day on iOS doesn't blur the field first
+
+  const row = {
+    onFocusIn: (e: FocusEvent) => {
+      pressing.current = false;
+      if (draft.current || !(e.target instanceof HTMLInputElement)) return;
+      set(open());
+      e.target.select();
+    },
+    onFocusOut: (e: FocusEvent) => {
+      // iOS doesn't focus a tapped button, so a press on Save or Cancel looks like leaving the row
+      if (pressing.current || (e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
+      save(true);
+    },
+    onPointerDown: () => { pressing.current = true; },
+    onPointerCancel: () => { pressing.current = false; },
+    onClick: () => { pressing.current = false; },
+    onKeyDown: (e: KeyboardEvent) => {
+      if (!draft.current) return;
+      if (e.key === "Escape") { e.stopPropagation(); set(null); }
+      else if (e.key !== "Enter" || !(e.target instanceof HTMLInputElement)) return;
+      else { e.preventDefault(); if (!save(false)) return; }
+      (e.target as HTMLElement).blur();
+    },
+  };
+  const field = (key: "wt" | "reps") => (
+    <input class="set-input mono" type="number" inputMode={key === "wt" ? "decimal" : "numeric"} min={key === "wt" ? 0 : 1} max={key === "wt" ? MAX_WT : MAX_REPS}
+      step={key === "wt" ? "any" : 1} enterKeyHint="done" aria-label={label + " " + (key === "wt" ? "weight" : unit)} title="Tap to edit"
+      value={draft.current ? draft.current[key] : String(rec[key])}
+      onInput={(e) => set({ ...(draft.current || open()), [key]: (e.target as HTMLInputElement).value })} />
+  );
+  return {
+    editing: !!draft.current,
+    row,
+    wt: field("wt"),
+    reps: field("reps"),
+    save: <button type="button" class="link" onClick={() => void save(false)}>save</button>,
+    cancel: <button type="button" class="link" onClick={() => set(null)}>cancel</button>,
+  };
+}
